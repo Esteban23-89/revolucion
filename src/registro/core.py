@@ -1,0 +1,221 @@
+"""Núcleo de registro inmutable de propuestas y evidencias para un equipo Linux."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from hashlib import sha256
+from itertools import combinations
+import json
+from pathlib import Path
+import re
+import sqlite3
+from tempfile import mkdtemp
+
+IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,47}")
+HASH = re.compile(r"[0-9a-f]{64}")
+OPERATIONS = {"pruebas", "dependencia", "cierre", "bloqueo"}
+FIELDS = {"esquema", "id", "expediente", "intento", "base", "autor", "operacion", "campos", "evidencia"}
+
+
+def encode(event):
+    return json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class Registro:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.path = self.root / "registro.sqlite3"
+
+    def connect(self):
+        return sqlite3.connect(self.path, timeout=3)
+
+    def initialize(self):
+        with closing(self.connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS eventos (
+                    id TEXT PRIMARY KEY, expediente TEXT NOT NULL, revision INTEGER NOT NULL,
+                    cuerpo TEXT NOT NULL, huella TEXT NOT NULL,
+                    UNIQUE(expediente, revision)
+                );
+                CREATE TRIGGER IF NOT EXISTS eventos_no_update BEFORE UPDATE ON eventos
+                BEGIN SELECT RAISE(ABORT, 'historial inmutable'); END;
+                CREATE TRIGGER IF NOT EXISTS eventos_no_delete BEFORE DELETE ON eventos
+                BEGIN SELECT RAISE(ABORT, 'historial inmutable'); END;
+            """)
+
+    def evidence(self, event):
+        reference = event["evidencia"]
+        file = self.root / "evidencia" / reference["ruta"]
+        if file.is_symlink():
+            raise ValueError(f"symlink prohibido: {reference['ruta']}")
+        if not file.is_file():
+            raise ValueError(f"enlace roto: {reference['ruta']}")
+        if sha256(file.read_bytes()).hexdigest() != reference["sha256"]:
+            raise ValueError(f"huella de evidencia incorrecta: {reference['ruta']}")
+
+    def append(self, event):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self.insert(db, event)
+
+    def insert(self, db, event):
+        """Valida e inserta dentro de una transacción de escritura ya abierta."""
+        validate(event)
+        body = encode(event)
+        previous = db.execute("SELECT revision, cuerpo FROM eventos WHERE id = ?", (event["id"],)).fetchone()
+        if previous:
+            if previous[1] != body:
+                raise ValueError("ID repetido con contenido distinto")
+            return previous[0]
+        if not (self.root / f"{event['expediente']}.md").is_file():
+            raise ValueError(f"tarjeta ausente: {event['expediente']}")
+        self.evidence(event)
+        latest = db.execute("SELECT max(revision) FROM eventos WHERE expediente = ?",
+                            (event["expediente"],)).fetchone()[0] or 0
+        if event["base"] > latest:
+            raise ValueError(f"revisión base futura: última válida {latest}")
+        db.execute("INSERT INTO eventos VALUES (?, ?, ?, ?, ?)",
+                   (event["id"], event["expediente"], latest + 1, body, digest(body)))
+        return latest + 1
+
+    def read(self, case, revision=None):
+        """Devuelve el prefijo válido, un diagnóstico y bytes lógicos de la consulta."""
+        with closing(self.connect()) as db:
+            rows = db.execute("""
+                SELECT id, revision, cuerpo, huella FROM eventos
+                WHERE expediente = ? AND (? IS NULL OR revision <= ?)
+                ORDER BY revision
+            """, (case, revision, revision)).fetchall()
+        events = []
+        transferred = sum(len(body.encode()) + len(event_id.encode()) + len(sha.encode()) + 8
+                          for event_id, _, body, sha in rows)
+        for event_id, index, body, fingerprint in rows:
+            try:
+                if index != len(events) + 1 or digest(body) != fingerprint:
+                    raise ValueError("discontinuidad o huella de registro incorrecta")
+                event = json.loads(body)
+                validate(event)
+                if event["id"] != event_id or event["expediente"] != case or event["base"] >= index:
+                    raise ValueError("identidad o revisión base incongruente")
+            except ValueError as error:
+                return events, f"revisión {index}: {error}", transferred
+            events.append((index, event, fingerprint))
+        return events, None, transferred
+
+    def audit(self, case, views=None, after=0):
+        events, corruption, _ = self.read(case)
+        issues = []
+        if corruption:
+            issues.append(corruption)
+        with closing(self.connect()) as db:
+            triggers = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'eventos'"
+                ).fetchall()
+            }
+        for trigger in ("eventos_no_update", "eventos_no_delete"):
+            if trigger not in triggers:
+                issues.append(f"falta trigger de inmutabilidad: {trigger}")
+        if not (self.root / f"{case}.md").is_file():
+            issues.append(f"tarjeta ausente: {case}")
+        for _, event, _ in events:
+            try:
+                self.evidence(event)
+            except ValueError as error:
+                if str(error) not in issues:
+                    issues.append(str(error))
+        if views is not None:
+            generation = (views / "actual").resolve()
+            for name, view, base in queries(after):
+                path = generation / f"{name}.md"
+                if not path.is_file() or path.read_bytes() != project(case, events, view, base).encode():
+                    issues.append(f"vista desactualizada o ausente: {name}")
+        return len(events), issues
+
+
+def digest(text):
+    return sha256(text.encode()).hexdigest()
+
+
+def validate(event):
+    if not isinstance(event, dict) or type(event.get("esquema")) is not int or event["esquema"] != 1:
+        raise ValueError("esquema no admitido")
+    if event.keys() != FIELDS:
+        raise ValueError("campos de evento inválidos")
+    for key in ("id", "expediente", "intento", "autor"):
+        if not isinstance(event[key], str) or not IDENTIFIER.fullmatch(event[key]):
+            raise ValueError(f"identificador inválido: {key}")
+    if type(event["base"]) is not int or event["base"] < 0:
+        raise ValueError("base inválida")
+    if not isinstance(event["operacion"], str) or event["operacion"] not in OPERATIONS:
+        raise ValueError("operación no admitida")
+    fields = event["campos"]
+    if not isinstance(fields, dict) or fields.keys() != {"nota"} or not isinstance(fields["nota"], str):
+        raise ValueError("campos de operación inválidos")
+    if not 0 < len(fields["nota"]) <= 160 or any(c in fields["nota"] for c in "\r\n"):
+        raise ValueError("nota inválida")
+    evidence = event["evidencia"]
+    if not isinstance(evidence, dict) or evidence.keys() != {"ruta", "sha256"}:
+        raise ValueError("evidencia obligatoria")
+    if (not isinstance(evidence["ruta"], str) or not re.fullmatch(r"[a-z0-9-]{1,48}\.md", evidence["ruta"])
+            or not isinstance(evidence["sha256"], str) or not HASH.fullmatch(evidence["sha256"])):
+        raise ValueError("referencia de evidencia inválida")
+
+
+def conflicts(events):
+    proposals = [(revision, event) for revision, event, _ in events
+                 if event["operacion"] in {"cierre", "bloqueo"}]
+    return [(left["id"], right["id"]) for (left_revision, left), (_, right) in combinations(proposals, 2)
+            if left["intento"] == right["intento"] and left["operacion"] != right["operacion"]
+            and left_revision > right["base"]]
+
+
+def project(case, events, view, after=0):
+    """Devuelve la misma proyección Markdown para un lector estructurado o manual."""
+    revision = events[-1][0] if events else 0
+    title = f"{view} desde revisión {after}" if view == "historial" and after else view
+    lines = [f"# {case} · {title} · revisión {revision}", ""]
+    if view == "estado":
+        lines.append("Aceptación humana pendiente. Autoridad: revisión humana.")
+        if conflicts(events):
+            lines.append("Conflicto pendiente de revisión humana. Consultar la vista de conflictos.")
+        for operation in ("pruebas", "dependencia"):
+            ids = ", ".join(event["id"] for _, event, _ in events if event["operacion"] == operation)
+            lines.append(f"- {operation}: {ids or 'sin registros'}")
+    elif view == "historial":
+        for index, event, fingerprint in events:
+            if index > after:
+                ref = event["evidencia"]
+                lines.append(f"- r{index} {event['id']} · {event['intento']} · base {event['base']} · "
+                             f"{event['autor']} · {event['operacion']} · {event['campos']['nota']} · "
+                             f"[{ref['ruta']}](../../evidencia/{ref['ruta']}) · {ref['sha256']} · {fingerprint}")
+    elif view == "conflictos":
+        lines.extend(f"- {left} y {right}: propuestas concurrentes; requiere revisión humana."
+                     for left, right in conflicts(events))
+    else:
+        raise ValueError("vista desconocida")
+    return "\n".join(lines) + "\n"
+
+
+def queries(after):
+    return (("estado", "estado", 0), ("historial", "historial", 0),
+            ("conflictos", "conflictos", 0), ("novedades", "historial", after))
+
+
+def rebuild(registry, case, directory, after=0):
+    # La reserva comparte el mismo escritor que los eventos. La generación queda
+    # completa antes de publicar el puntero y ningún evento se confirma entretanto.
+    with closing(registry.connect()) as lock, lock:
+        lock.execute("BEGIN IMMEDIATE")
+        events, issue, _ = registry.read(case)
+        if issue:
+            raise ValueError(issue)
+        directory.mkdir(exist_ok=True)
+        generation = Path(mkdtemp(prefix="revision-", dir=directory))
+        for name, view, base in queries(after):
+            (generation / f"{name}.md").write_text(project(case, events, view, base), encoding="utf-8")
+        pending = directory / f"actual-{generation.name}"
+        pending.symlink_to(generation.name, target_is_directory=True)
+        pending.replace(directory / "actual")
+        return generation

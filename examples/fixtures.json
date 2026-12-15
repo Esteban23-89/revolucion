@@ -1,0 +1,24 @@
+{
+  "obra": {
+    "titulo": "Licitación Puente Río Claro — Tramo Norte",
+    "evidencias": [
+      "Acta de junta técnica #14: discrepancia en cota de estribo oeste (+0.45 m respecto al pliego base).",
+      "Dictamen de interventoría: suspensión de adjudicación por falta de estudio geotécnico complementario."
+    ],
+    "notas": [
+      "Cierre en conflicto: propuesta económica aprobada en mesa, pero sin firma de conformidad técnica.",
+      "Bloqueo activo: pendiente validación estructural del estribo oeste antes de emitir orden de inicio."
+    ]
+  },
+  "pagos": {
+    "titulo": "Incidente Pasarela Ficticia — Lote Nocturno #804",
+    "evidencias": [
+      "Métrica de reintentos: 3 intentos automáticos con backoff exponencial; tasa de éxito cayó de 99.4% a 61.2%.",
+      "Registro de rollback: reversión de 142 débitos duplicados tras timeout en confirmación del banco emisor."
+    ],
+    "notas": [
+      "Cierre operativo: conciliación completada y saldos restaurados sin afectación neta al comercio.",
+      "Bloqueo preventivo: deshabilitado el reintento automático para códigos de respuesta 504 hasta parchar idempotencia."
+    ]
+  }
+}

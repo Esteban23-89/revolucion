@@ -1,0 +1,460 @@
+"""Pruebas reproducibles de extremo a extremo para la CLI y el paquete zipapp.
+
+Diseñadas para ejecutarse offline dentro de presupuestos acotados (tmpfs 16 MiB,
+<= 15 s por corrida, salida compacta < 64 KiB) usando solo biblioteca estándar.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
+FIXTURES_PATH = REPO_ROOT / "examples" / "fixtures.json"
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_zipapp.py"
+SUBPROCESS_TIMEOUT_S = 3.0
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_json_safe(raw: str) -> dict[str, object] | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else {"valor": obj}
+    except json.JSONDecodeError:
+        return None
+
+
+def base_cli_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing}" if existing else str(SRC_DIR)
+    return env
+
+
+def default_cli_cmd() -> list[str]:
+    pyz = os.environ.get("REGISTRO_CLI_PYZ")
+    if pyz:
+        return [sys.executable, "-B", pyz]
+    return [sys.executable, "-B", "-m", "registro"]
+
+
+def run_cli(
+    root: Path | None,
+    args: list[str],
+    *,
+    stdin_obj: dict[str, object] | None = None,
+    stdin_raw: str | None = None,
+    cmd_prefix: list[str] | None = None,
+) -> tuple[int, dict[str, object] | None, dict[str, object] | None, str, str]:
+    prefix = cmd_prefix if cmd_prefix is not None else default_cli_cmd()
+    cmd = [*prefix, *([str(root)] if root is not None else []), *args]
+    if stdin_raw is not None:
+        payload = stdin_raw
+    elif stdin_obj is not None:
+        payload = json.dumps(stdin_obj, ensure_ascii=False)
+    else:
+        payload = None
+    proc = subprocess.run(
+        cmd,
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+        env=base_cli_env(),
+    )
+    return (
+        proc.returncode,
+        parse_json_safe(proc.stdout),
+        parse_json_safe(proc.stderr),
+        proc.stdout,
+        proc.stderr,
+    )
+
+
+def snapshot_views(root: Path) -> tuple[bool, str | None, dict[str, bytes]]:
+    actual = root / "vistas" / "actual"
+    if not actual.is_symlink():
+        return False, None, {}
+    target_rel = os.readlink(actual)
+    resolved = actual.resolve()
+    if not resolved.is_dir():
+        return False, target_rel, {}
+    files = {p.name: p.read_bytes() for p in sorted(resolved.glob("*.md"))}
+    return True, target_rel, files
+
+
+def build_proposal(
+    ev_id: str,
+    base: int,
+    autor: str,
+    operacion: str,
+    nota: str,
+    evidencia: dict[str, str],
+    *,
+    expediente: str = "exp-001",
+) -> dict[str, object]:
+    return {
+        "esquema": 1,
+        "id": ev_id,
+        "expediente": expediente,
+        "intento": "ronda",
+        "base": base,
+        "autor": autor,
+        "operacion": operacion,
+        "campos": {"nota": nota},
+        "evidencia": {"ruta": evidencia["ruta"], "sha256": evidencia["sha256"]},
+    }
+
+
+class TestRegistroCLI(unittest.TestCase):
+    def test_version_flag(self) -> None:
+        rc, _, _, stdout, _ = run_cli(None, ["--version"])
+        self.assertEqual(rc, 0)
+        self.assertIn("0.1.0-beta.1", stdout)
+
+    def test_scenarios_obra_and_pagos_full_lifecycle(self) -> None:
+        fixtures_all = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
+        for escenario in ("obra", "pagos"):
+            with self.subTest(escenario=escenario):
+                self._run_scenario(escenario, fixtures_all[escenario])
+
+    def _run_scenario(self, escenario: str, fx: dict[str, object]) -> None:
+        evidencias_txt = list(fx["evidencias"])
+        notas_txt = list(fx["notas"])
+
+        with tempfile.TemporaryDirectory(prefix=f"e2e-{escenario}-") as tmpdir:
+            base_dir = Path(tmpdir)
+            root = base_dir / "registro"
+            src_ev_dir = base_dir / "entradas"
+            src_ev_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Init
+            rc, out_init, _, _, _ = run_cli(root, ["init", "exp-001"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out_init, {"expediente": "exp-001", "revision": 0})
+
+            # 2. Evidencias y verificación independiente de SHA-256
+            ev_order = [1, 0] if escenario == "pagos" else [0, 1]
+            ev_records: dict[int, dict[str, str]] = {}
+            for idx in ev_order:
+                content = str(evidencias_txt[idx]).encode("utf-8")
+                expected_hash = sha256_bytes(content)
+                in_file = src_ev_dir / f"ev-{escenario}-{idx + 1}.txt"
+                in_file.write_bytes(content)
+                erc, eout, _, _, _ = run_cli(root, ["evidencia", str(in_file)])
+                self.assertEqual(erc, 0)
+                self.assertIsNotNone(eout)
+                assert eout is not None
+                self.assertEqual(eout["sha256"], expected_hash)
+                copied = root / "evidencia" / str(eout["ruta"])
+                self.assertTrue(copied.is_file())
+                self.assertEqual(sha256_bytes(copied.read_bytes()), expected_hash)
+                ev_records[idx] = {"ruta": str(eout["ruta"]), "sha256": str(eout["sha256"])}
+
+            self.assertNotEqual(ev_records[0]["sha256"], ev_records[1]["sha256"])
+
+            # 3. Dos propuestas concurrentes incompatibles (2 escritores)
+            id_a = f"{escenario}-ev-a"
+            id_b = f"{escenario}-ev-b"
+            prop_a = build_proposal(id_a, 0, "agente-a", "cierre", str(notas_txt[0]), ev_records[0])
+            prop_b = build_proposal(id_b, 0, "agente-b", "bloqueo", str(notas_txt[1]), ev_records[1])
+            barrier = threading.Barrier(2)
+
+            def submit(payload: dict[str, object]) -> tuple[int, dict[str, object] | None]:
+                barrier.wait(timeout=2.0)
+                r_code, r_out, _, _, _ = run_cli(root, ["proponer"], stdin_obj=payload)
+                return r_code, r_out
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fa = pool.submit(submit, prop_a)
+                fb = pool.submit(submit, prop_b)
+                rca, outa = fa.result(timeout=SUBPROCESS_TIMEOUT_S + 2.0)
+                rcb, outb = fb.result(timeout=SUBPROCESS_TIMEOUT_S + 2.0)
+
+            self.assertEqual(rca, 0)
+            self.assertEqual(rcb, 0)
+            self.assertIsNotNone(outa)
+            self.assertIsNotNone(outb)
+            assert outa is not None and outb is not None
+            self.assertEqual({outa["revision"], outb["revision"]}, {1, 2})
+
+            rc_leer, leer0, _, _, _ = run_cli(root, ["leer", "--desde", "0"])
+            self.assertEqual(rc_leer, 0)
+            self.assertIsNotNone(leer0)
+            assert leer0 is not None
+            self.assertEqual(len(leer0["eventos"]), 2)
+            self.assertEqual(leer0["aceptacion"], "pendiente")
+            conflictos = leer0["conflictos"]
+            self.assertTrue(any(set(pair) == {id_a, id_b} for pair in conflictos))
+
+            # 4. Repetición idempotente y rechazo de mutación bajo mismo ID
+            rc_idem, idem_out, _, _, _ = run_cli(root, ["proponer"], stdin_obj=prop_a)
+            self.assertEqual(rc_idem, 0)
+            self.assertEqual(idem_out, outa)
+
+            prop_a_mut = build_proposal(
+                id_a, 0, "agente-a", "cierre", f"{notas_txt[0]} [alterado]", ev_records[0]
+            )
+            rc_mut, _, err_mut, _, _ = run_cli(root, ["proponer"], stdin_obj=prop_a_mut)
+            self.assertEqual(rc_mut, 2)
+            self.assertIsNotNone(err_mut)
+
+            _, leer_post, _, _, _ = run_cli(root, ["leer", "--desde", "0"])
+            assert leer_post is not None
+            self.assertEqual(len(leer_post["eventos"]), 2)
+
+            # 5. Consultas delta y cursores inválidos
+            for desde, expected_len in ((0, 2), (1, 1), (2, 0)):
+                rc_d, out_d, _, _, _ = run_cli(root, ["leer", "--desde", str(desde)])
+                self.assertEqual(rc_d, 0)
+                assert out_d is not None
+                self.assertEqual(len(out_d["eventos"]), expected_len)
+
+            for bad_cursor in ("-1", "3"):
+                rc_bad, _, err_bad, _, _ = run_cli(root, ["leer", "--desde", bad_cursor])
+                self.assertEqual(rc_bad, 2)
+                self.assertIsNotNone(err_bad)
+
+            # 6. Eventos adicionales en pagos con base válida
+            expected_ids = [id_a, id_b]
+            expected_cursor = 2
+            if escenario == "pagos":
+                id_c = "pagos-ev-c"
+                id_d = "pagos-ev-d"
+                prop_c = build_proposal(id_c, 2, "agente-c", "pruebas", str(notas_txt[0]), ev_records[1])
+                prop_d = build_proposal(id_d, 3, "agente-d", "dependencia", str(notas_txt[1]), ev_records[0])
+                rcc, outc, _, _, _ = run_cli(root, ["proponer"], stdin_obj=prop_c)
+                rcd, outd, _, _, _ = run_cli(root, ["proponer"], stdin_obj=prop_d)
+                self.assertEqual(rcc, 0)
+                self.assertEqual(rcd, 0)
+                assert outc is not None and outd is not None
+                self.assertEqual(outc["revision"], 3)
+                self.assertEqual(outd["revision"], 4)
+                expected_ids.extend([id_c, id_d])
+                expected_cursor = 4
+
+            # 7. Publicación inicial (4 vistas Markdown)
+            rc_pub, out_pub, _, _, _ = run_cli(root, ["publicar"])
+            self.assertEqual(rc_pub, 0)
+            self.assertIsNotNone(out_pub)
+            is_sym, target_inicial, snap_inicial = snapshot_views(root)
+            self.assertTrue(is_sym)
+            self.assertEqual(
+                set(snap_inicial.keys()),
+                {"estado.md", "historial.md", "conflictos.md", "novedades.md"},
+            )
+
+            # 8. Evidencia dañada y faltante preservan publicación previa
+            ev_file = root / "evidencia" / ev_records[0]["ruta"]
+            backup_bytes = ev_file.read_bytes()
+
+            ev_file.write_bytes(backup_bytes + b"\ncorrupto")
+            rc_aud_dmg, out_aud_dmg, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_dmg, 1)
+            assert out_aud_dmg is not None
+            self.assertTrue(out_aud_dmg["incidencias"])
+
+            rc_pub_dmg, _, _, _, _ = run_cli(root, ["publicar"])
+            self.assertEqual(rc_pub_dmg, 1)
+            _, target_dmg, snap_dmg = snapshot_views(root)
+            self.assertEqual(target_dmg, target_inicial)
+            self.assertEqual(snap_dmg, snap_inicial)
+
+            ev_file.unlink()
+            rc_aud_miss, out_aud_miss, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_miss, 1)
+            assert out_aud_miss is not None
+            self.assertTrue(out_aud_miss["incidencias"])
+            _, target_miss, snap_miss = snapshot_views(root)
+            self.assertEqual(target_miss, target_inicial)
+            self.assertEqual(snap_miss, snap_inicial)
+
+            # 9. Restauración y reconstrucción determinista byte a byte
+            ev_file.write_bytes(backup_bytes)
+            rc_aud_rest, out_aud_rest, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_rest, 0)
+            assert out_aud_rest is not None
+            self.assertEqual(out_aud_rest["incidencias"], [])
+
+            rc_pub_rest, _, _, _, _ = run_cli(root, ["publicar"])
+            self.assertEqual(rc_pub_rest, 0)
+            is_sym_rest, _, snap_rest = snapshot_views(root)
+            self.assertTrue(is_sym_rest)
+            self.assertEqual(snap_rest, snap_inicial)
+
+            combined_md = "\n".join(b.decode("utf-8") for b in snap_rest.values())
+            for eid in expected_ids:
+                self.assertIn(eid, combined_md)
+            first_line = snap_rest["novedades.md"].splitlines()[0].decode("utf-8")
+            self.assertEqual(first_line, f"# exp-001 · historial · revisión {expected_cursor}")
+
+            # 10. Integridad SQLite en modo solo lectura
+            db_path = root / "registro.sqlite3"
+            uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            try:
+                row = conn.execute("PRAGMA integrity_check;").fetchone()
+                self.assertEqual(row, ("ok",))
+            finally:
+                conn.close()
+
+    def test_input_validation_symlinks_and_view_tampering(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-edge-") as tmpdir:
+            base = Path(tmpdir)
+            root = base / "registro"
+            inputs = base / "inputs"
+            inputs.mkdir()
+
+            # Directorio sin inicializar
+            rc, _, err, _, _ = run_cli(root, ["leer"])
+            self.assertEqual(rc, 2)
+            self.assertIsNotNone(err)
+
+            # Init y doble init rechazado
+            self.assertEqual(run_cli(root, ["init", "exp-002"])[0], 0)
+            self.assertEqual(run_cli(root, ["init", "exp-002"])[0], 2)
+
+            # Evidencias inválidas: vacía, no UTF-8, > 64 KiB, symlink
+            empty_file = inputs / "vacia.txt"
+            empty_file.write_bytes(b"")
+            self.assertEqual(run_cli(root, ["evidencia", str(empty_file)])[0], 2)
+
+            bad_utf8 = inputs / "binario.txt"
+            bad_utf8.write_bytes(b"\xff\xfe\x00")
+            self.assertEqual(run_cli(root, ["evidencia", str(bad_utf8)])[0], 2)
+
+            too_big = inputs / "grande.txt"
+            too_big.write_bytes(b"a" * (64 * 1024 + 1))
+            self.assertEqual(run_cli(root, ["evidencia", str(too_big)])[0], 2)
+
+            good_ev = inputs / "buena.txt"
+            good_ev.write_text("evidencia valida", encoding="utf-8")
+            link_ev = inputs / "enlace.txt"
+            link_ev.symlink_to(good_ev)
+            self.assertEqual(run_cli(root, ["evidencia", str(link_ev)])[0], 2)
+
+            rc_ev, ev_ref, _, _, _ = run_cli(root, ["evidencia", str(good_ev)])
+            self.assertEqual(rc_ev, 0)
+            assert ev_ref is not None
+            ev_dict = {"ruta": str(ev_ref["ruta"]), "sha256": str(ev_ref["sha256"])}
+
+            # Entradas inválidas en proponer: clave duplicada, tamaño excesivo, expediente ajeno
+            rc_dup, _, _, _, _ = run_cli(root, ["proponer"], stdin_raw='{"esquema":1,"esquema":1}')
+            self.assertEqual(rc_dup, 2)
+
+            rc_over, _, _, _, _ = run_cli(root, ["proponer"], stdin_raw=" " * 4097)
+            self.assertEqual(rc_over, 2)
+
+            wrong_case = build_proposal(
+                "ev-ajeno", 0, "autor-a", "pruebas", "nota", ev_dict, expediente="otro-exp"
+            )
+            rc_wrong, _, _, _, _ = run_cli(root, ["proponer"], stdin_obj=wrong_case)
+            self.assertEqual(rc_wrong, 2)
+
+            # Alteración y desactualización de vistas detectadas por auditar
+            ev1 = build_proposal(
+                "ev-1", 0, "autor-a", "pruebas", "primera nota", ev_dict, expediente="exp-002"
+            )
+            self.assertEqual(run_cli(root, ["proponer"], stdin_obj=ev1)[0], 0)
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+
+            estado_path = (root / "vistas" / "actual").resolve() / "estado.md"
+            estado_path.write_text("# alterado\n", encoding="utf-8")
+            rc_tamper, out_tamper, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_tamper, 1)
+            assert out_tamper is not None
+            self.assertTrue(any("estado" in str(i) for i in out_tamper["incidencias"]))
+
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+
+            ev2 = build_proposal(
+                "ev-2", 1, "autor-a", "dependencia", "segunda nota", ev_dict, expediente="exp-002"
+            )
+            self.assertEqual(run_cli(root, ["proponer"], stdin_obj=ev2)[0], 0)
+            # Vista ahora desactualizada respecto a revisión 2
+            self.assertEqual(run_cli(root, ["auditar"])[0], 1)
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+
+            # Si se borra vistas/actual existiendo vistas/, auditar debe reportar incidencia
+            (root / "vistas" / "actual").unlink()
+            rc_no_actual, out_no_actual, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_no_actual, 1)
+            assert out_no_actual is not None
+            self.assertIn("vistas/actual ausente", out_no_actual["incidencias"])
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+
+    def test_zipapp_build_and_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-zipapp-") as tmpdir:
+            base = Path(tmpdir)
+            pyz_path = base / "registro.pyz"
+            build_proc = subprocess.run(
+                [sys.executable, "-B", str(BUILD_SCRIPT), "--output", str(pyz_path)],
+                text=True,
+                capture_output=True,
+                timeout=SUBPROCESS_TIMEOUT_S,
+                check=False,
+                env=base_cli_env(),
+            )
+            self.assertEqual(build_proc.returncode, 0, build_proc.stderr)
+            self.assertTrue(pyz_path.is_file())
+            self.assertLess(pyz_path.stat().st_size, 256 * 1024)
+
+            pyz_cmd = [sys.executable, "-B", str(pyz_path)]
+            rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
+            self.assertEqual(rc_v, 0)
+            self.assertIn("0.1.0-beta.1", out_v)
+
+            root = base / "reg-pyz"
+            ev_in = base / "ev.txt"
+            ev_in.write_text("evidencia zipapp", encoding="utf-8")
+
+            self.assertEqual(run_cli(root, ["init", "exp-pyz"], cmd_prefix=pyz_cmd)[0], 0)
+            rc_ev, ev_ref, _, _, _ = run_cli(root, ["evidencia", str(ev_in)], cmd_prefix=pyz_cmd)
+            self.assertEqual(rc_ev, 0)
+            assert ev_ref is not None
+            prop = build_proposal(
+                "ev-pyz-1",
+                0,
+                "autor-z",
+                "pruebas",
+                "verificacion zipapp",
+                {"ruta": str(ev_ref["ruta"]), "sha256": str(ev_ref["sha256"])},
+                expediente="exp-pyz",
+            )
+            self.assertEqual(run_cli(root, ["proponer"], stdin_obj=prop, cmd_prefix=pyz_cmd)[0], 0)
+            self.assertEqual(run_cli(root, ["publicar"], cmd_prefix=pyz_cmd)[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"], cmd_prefix=pyz_cmd)[0], 0)
+
+            # Código de salida 1 ante corrupción de evidencia
+            (root / "evidencia" / str(ev_ref["ruta"])).write_text("corrupto", encoding="utf-8")
+            self.assertEqual(run_cli(root, ["auditar"], cmd_prefix=pyz_cmd)[0], 1)
+
+            # Código de salida 2 ante error de entrada
+            self.assertEqual(run_cli(root, ["leer", "--desde", "-1"], cmd_prefix=pyz_cmd)[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
