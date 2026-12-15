@@ -66,6 +66,7 @@ class Registro:
         if previous:
             if previous[1] != body:
                 raise ValueError("ID repetido con contenido distinto")
+            self.evidence(event)
             return previous[0]
         if not (self.root / f"{event['expediente']}.md").is_file():
             raise ValueError(f"tarjeta ausente: {event['expediente']}")

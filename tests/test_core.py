@@ -234,6 +234,41 @@ class TestRegistroCore(unittest.TestCase):
             self.assertIn("falta trigger de inmutabilidad: eventos_no_update", issues_triggers)
             self.assertIn("falta trigger de inmutabilidad: eventos_no_delete", issues_triggers)
 
+    def test_idempotent_retry_verifies_evidence_and_adds_no_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-retry-ev-") as tmpdir:
+            root = Path(tmpdir)
+            (root / "exp-001.md").write_text("# Expediente exp-001\n", encoding="utf-8")
+            ev1 = write_evidence(root, "ev-01.md", "evidencia original")
+
+            reg = Registro(root)
+            reg.initialize()
+            ev = make_event("ev-1", ruta=ev1["ruta"], sha=ev1["sha256"])
+            self.assertEqual(reg.append(ev), 1)
+
+            # Reintento con evidencia válida: conserva revisión y no añade filas
+            self.assertEqual(reg.append(ev), 1)
+
+            # Reintento con cuerpo distinto para el mismo ID: sigue fallando
+            ev_diff = dict(ev)
+            ev_diff["campos"] = {"nota": "otro"}
+            with self.assertRaisesRegex(ValueError, "ID repetido con contenido distinto"):
+                reg.append(ev_diff)
+
+            # Reintento con evidencia alterada: debe fallar y no añadir filas
+            ev_path = root / "evidencia" / ev1["ruta"]
+            ev_path.write_text("evidencia alterada", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "huella de evidencia incorrecta"):
+                reg.append(ev)
+
+            # Reintento con evidencia ausente: debe fallar y no añadir filas
+            ev_path.unlink()
+            with self.assertRaisesRegex(ValueError, "enlace roto"):
+                reg.append(ev)
+
+            with closing(reg.connect()) as db:
+                total = db.execute("SELECT COUNT(*) FROM eventos").fetchone()[0]
+            self.assertEqual(total, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
