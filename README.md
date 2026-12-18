@@ -1,6 +1,6 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.1`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.2`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
@@ -8,7 +8,7 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 **Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial inmutable en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta inicial `0.1.0-beta.1` en revisión previa a publicación. No se garantiza estabilidad de esquema, compatibilidad hacia atrás ni adopción. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.2`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -16,7 +16,26 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.1`
+## 🧭 Guía rápida para empezar (si es tu primera vez)
+
+**¿Para qué sirve esto en una frase?**  
+Es un **archivador oficial en tu carpeta** para que varias personas o IAs trabajen sobre la misma tarea sin pisarse ni borrar lo que ya se decidió.
+
+**¿Qué necesitas?**  
+Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servidores).
+
+**Pruébalo en 3 pasos sin riesgo (en una carpeta vacía):**
+1. **Empaqueta o descarga el programa en un solo archivo** (`python3 scripts/build_zipapp.py --output registro.pyz`) y crea tu primer archivador:  
+   `python3 registro.pyz ./mi-carpeta init mi-primera-tarea`
+2. **Guarda una prueba o nota** (queda sellada para que nadie la altere):  
+   `python3 registro.pyz ./mi-carpeta evidencia mi-nota.txt`
+3. **Mira el resumen legible en Markdown** en `./mi-carpeta/vistas/actual/estado.md`.
+
+*Si algo sale mal o ves un error, no borres archivos a mano: ejecuta `auditar` para ver exactamente qué ocurrió.*
+
+---
+
+## ✨ Qué hace hoy la beta `0.1.0-beta.2`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
@@ -31,7 +50,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 | --- | --- |
 | Registro local en SQLite por expediente (`0700`) | Red, sincronización remota o multi-máquina |
 | Bloqueo cooperativo local por `fcntl.flock` (probado hasta 2 escritores) | Soporte acreditado en Windows o macOS |
-| Auditoría de hashes en SQLite, evidencias y vistas | `os.fsync` explícito o pruebas de corte forzado (`SIGKILL`) |
+| Auditoría de hashes en SQLite, evidencias y vistas (`os.fsync` en `evidencia` y `publicar`) | Durabilidad `fsync` en `init` o pruebas de fallo de disco hardware |
 | Detección visible de conflictos para decisión humana | Auto-resolución de conflictos o cifrado/firmas |
 
 ---

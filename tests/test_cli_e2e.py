@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -129,7 +131,7 @@ class TestRegistroCLI(unittest.TestCase):
     def test_version_flag(self) -> None:
         rc, _, _, stdout, _ = run_cli(None, ["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.1.0-beta.1", stdout)
+        self.assertIn("0.1.0-beta.2", stdout)
 
     def test_scenarios_obra_and_pagos_full_lifecycle(self) -> None:
         fixtures_all = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
@@ -425,7 +427,7 @@ class TestRegistroCLI(unittest.TestCase):
             pyz_cmd = [sys.executable, "-B", str(pyz_path)]
             rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
             self.assertEqual(rc_v, 0)
-            self.assertIn("0.1.0-beta.1", out_v)
+            self.assertIn("0.1.0-beta.2", out_v)
 
             root = base / "reg-pyz"
             ev_in = base / "ev.txt"
@@ -454,6 +456,165 @@ class TestRegistroCLI(unittest.TestCase):
 
             # Código de salida 2 ante error de entrada
             self.assertEqual(run_cli(root, ["leer", "--desde", "-1"], cmd_prefix=pyz_cmd)[0], 2)
+
+    def _run_and_sigkill(self, script: str, extra_args: list[str]) -> int:
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", script, *extra_args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=base_cli_env(),
+        )
+        try:
+            assert proc.stdout is not None
+            readable, _, _ = select.select([proc.stdout], [], [], SUBPROCESS_TIMEOUT_S)
+            if not readable:
+                proc.kill()
+                proc.wait(timeout=SUBPROCESS_TIMEOUT_S)
+                err = proc.stderr.read() if proc.stderr else ""
+                self.fail(f"subproceso expiró antes del punto de corte; stderr={err}")
+            ready = proc.stdout.readline()
+            if ready.strip() != "READY":
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=SUBPROCESS_TIMEOUT_S)
+                err = proc.stderr.read() if proc.stderr else ""
+                self.fail(f"subproceso no alcanzó el punto de corte ({ready!r}); stderr={err}")
+            proc.kill()
+            return proc.wait(timeout=SUBPROCESS_TIMEOUT_S)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=SUBPROCESS_TIMEOUT_S)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def test_sigkill_during_evidence_append_and_publish_preserves_integrity(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-sigkill-") as tmpdir:
+            base = Path(tmpdir)
+            root = base / "registro"
+            inputs = base / "inputs"
+            inputs.mkdir()
+
+            self.assertEqual(run_cli(root, ["init", "exp-kill"])[0], 0)
+
+            ev1_in = inputs / "ev1.txt"
+            ev1_in.write_text("evidencia base integra", encoding="utf-8")
+            rc_ev1, ev1_ref, _, _, _ = run_cli(root, ["evidencia", str(ev1_in)])
+            self.assertEqual(rc_ev1, 0)
+            assert ev1_ref is not None
+            ev1_dict = {"ruta": str(ev1_ref["ruta"]), "sha256": str(ev1_ref["sha256"])}
+
+            prop1 = build_proposal(
+                "ev-kill-1", 0, "autor-a", "pruebas", "revision inicial", ev1_dict, expediente="exp-kill"
+            )
+            self.assertEqual(run_cli(root, ["proponer"], stdin_obj=prop1)[0], 0)
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+            is_sym_1, target_1, snap_1 = snapshot_views(root)
+            self.assertTrue(is_sym_1)
+
+            # 1. SIGKILL durante ingesta de evidencia justo antes de os.link
+            ev2_in = inputs / "ev2.txt"
+            ev2_bytes = b"evidencia interrumpida antes de link"
+            ev2_in.write_bytes(ev2_bytes)
+            ev2_final = root / "evidencia" / f"ev-{sha256_bytes(ev2_bytes)[:40]}.md"
+
+            ev_script = (
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "from registro import cli\n"
+                "from registro.core import Registro\n"
+                "def pause_link(src, dst):\n"
+                "    print('READY', flush=True)\n"
+                "    sys.stdin.readline()\n"
+                "cli.os.link = pause_link\n"
+                "cli.evidence(Registro(Path(sys.argv[1])), Path(sys.argv[2]))\n"
+            )
+            rc_kill_ev = self._run_and_sigkill(ev_script, [str(root), str(ev2_in)])
+            self.assertEqual(rc_kill_ev, -signal.SIGKILL)
+            self.assertFalse(ev2_final.exists())
+            rc_aud_1, out_aud_1, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_1, 0)
+            assert out_aud_1 is not None
+            self.assertEqual(out_aud_1["incidencias"], [])
+
+            # 2. SIGKILL durante proponer tras INSERT pero antes de COMMIT en SQLite
+            prop2 = build_proposal(
+                "ev-kill-2", 1, "autor-b", "dependencia", "transaccion sin commit", ev1_dict, expediente="exp-kill"
+            )
+            append_script = (
+                "import json, sys\n"
+                "from contextlib import closing\n"
+                "from pathlib import Path\n"
+                "from registro.core import Registro\n"
+                "reg = Registro(Path(sys.argv[1]))\n"
+                "event = json.loads(sys.argv[2])\n"
+                "with closing(reg.connect()) as db:\n"
+                "    db.execute('BEGIN IMMEDIATE')\n"
+                "    reg.insert(db, event)\n"
+                "    print('READY', flush=True)\n"
+                "    sys.stdin.readline()\n"
+                "    db.commit()\n"
+            )
+            rc_kill_app = self._run_and_sigkill(append_script, [str(root), json.dumps(prop2)])
+            self.assertEqual(rc_kill_app, -signal.SIGKILL)
+
+            rc_leer, out_leer, _, _, _ = run_cli(root, ["leer", "--desde", "0"])
+            self.assertEqual(rc_leer, 0)
+            assert out_leer is not None
+            self.assertEqual(out_leer["revision"], 1)
+            self.assertEqual(len(out_leer["eventos"]), 1)
+
+            rc_aud_2, out_aud_2, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_2, 0)
+            assert out_aud_2 is not None
+            self.assertEqual(out_aud_2["incidencias"], [])
+
+            db_uri = f"file:{urllib.parse.quote(str(root / 'registro.sqlite3'))}?mode=ro"
+            conn = sqlite3.connect(db_uri, uri=True, timeout=2.0)
+            try:
+                self.assertEqual(conn.execute("PRAGMA integrity_check;").fetchone(), ("ok",))
+            finally:
+                conn.close()
+
+            # 3. SIGKILL durante publicar justo antes de Path.replace sobre vistas/actual
+            self.assertEqual(run_cli(root, ["proponer"], stdin_obj=prop2)[0], 0)
+            publish_script = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from registro.core import Registro, rebuild\n"
+                "def pause_replace(self, target):\n"
+                "    print('READY', flush=True)\n"
+                "    sys.stdin.readline()\n"
+                "Path.replace = pause_replace\n"
+                "reg = Registro(Path(sys.argv[1]))\n"
+                "rebuild(reg, 'exp-kill', Path(sys.argv[1]) / 'vistas', after=0)\n"
+            )
+            rc_kill_pub = self._run_and_sigkill(publish_script, [str(root)])
+            self.assertEqual(rc_kill_pub, -signal.SIGKILL)
+
+            # vistas/actual sigue apuntando a la generación 1 sin enlace roto ni corrupción
+            is_sym_after, target_after, snap_after = snapshot_views(root)
+            self.assertTrue(is_sym_after)
+            self.assertEqual(target_after, target_1)
+            self.assertEqual(snap_after, snap_1)
+
+            # auditar detecta correctamente que la vista está desactualizada respecto a rev 2
+            rc_aud_3, out_aud_3, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_3, 1)
+            assert out_aud_3 is not None
+            self.assertEqual(out_aud_3["revision"], 2)
+            self.assertTrue(any("vista desactualizada" in str(i) for i in out_aud_3["incidencias"]))
+
+            # Un nuevo publicar completa la publicación y deja auditar limpio
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            rc_aud_4, out_aud_4, _, _, _ = run_cli(root, ["auditar"])
+            self.assertEqual(rc_aud_4, 0)
+            assert out_aud_4 is not None
+            self.assertEqual(out_aud_4["incidencias"], [])
 
 
 if __name__ == "__main__":

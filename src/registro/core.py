@@ -6,8 +6,10 @@ from contextlib import closing
 from hashlib import sha256
 from itertools import combinations
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 from tempfile import mkdtemp
 
@@ -19,6 +21,33 @@ FIELDS = {"esquema", "id", "expediente", "intento", "base", "autor", "operacion"
 
 def encode(event):
     return json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def fsync_stream(stream):
+    """Vuelca el búfer y sincroniza el descriptor de un archivo abierto en disco."""
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def fsync_dir(directory):
+    """Sincroniza metadatos de un directorio POSIX tras crear, enlazar o renombrar."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(directory, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_bytes_durable(path, data):
+    """Escribe un archivo completo y lo sincroniza en disco antes de cerrarlo."""
+    try:
+        with path.open("wb") as stream:
+            stream.write(data)
+            fsync_stream(stream)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 class Registro:
@@ -212,11 +241,33 @@ def rebuild(registry, case, directory, after=0):
         events, issue, _ = registry.read(case)
         if issue:
             raise ValueError(issue)
+        created_dir = not directory.exists()
         directory.mkdir(exist_ok=True)
-        generation = Path(mkdtemp(prefix="revision-", dir=directory))
-        for name, view, base in queries(after):
-            (generation / f"{name}.md").write_text(project(case, events, view, base), encoding="utf-8")
-        pending = directory / f"actual-{generation.name}"
-        pending.symlink_to(generation.name, target_is_directory=True)
-        pending.replace(directory / "actual")
+        generation = None
+        pending = None
+        try:
+            if created_dir:
+                fsync_dir(directory.parent)
+            generation = Path(mkdtemp(prefix="revision-", dir=directory))
+            pending = directory / f"actual-{generation.name}"
+            for name, view, base in queries(after):
+                write_bytes_durable(
+                    generation / f"{name}.md",
+                    project(case, events, view, base).encode("utf-8"),
+                )
+            fsync_dir(generation)
+            pending.symlink_to(generation.name, target_is_directory=True)
+            pending.replace(directory / "actual")
+        except BaseException:
+            if pending is not None:
+                pending.unlink(missing_ok=True)
+            if generation is not None:
+                shutil.rmtree(generation, ignore_errors=True)
+            if created_dir:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise
+        fsync_dir(directory)
         return generation
