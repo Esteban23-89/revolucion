@@ -18,11 +18,11 @@ El diseño actual requiere un **único equipo Linux** con un **sistema de archiv
 - **macOS / BSD:** no probado ni acreditado. Aunque comparten llamadas POSIX similares, no se han ejecutado pruebas en esas plataformas.
 - **Versiones de Python:** orientado a Python 3.10+ en Linux; versiones anteriores no están acreditadas.
 
-## 3. Interrupción y durabilidad no acreditadas
+## 3. Interrupción y durabilidad parcialmente acreditadas
 
-- **Sin `fsync` explícito en archivos ni directorios padre:** la ingesta de evidencias llama a `flush()` (búfer de espacio de usuario) y `publicar` escribe archivos Markdown y renombra `vistas/actual` sin invocar `os.fsync()` sobre los archivos ni sobre sus directorios contenedores. Ante un corte brusco de energía o fallo de kernel, una vista o evidencia reciente podría perderse o quedar desincronizada respecto al directorio padre.
-- **Caída determinista del escritor previa a commit no demostrada:** la suite de pruebas de caja negra verifica la reconstrucción determinista y la preservación de `vistas/actual` frente a evidencia dañada o ausente, pero **no** acredita interrupción forzada (`SIGKILL`, caída de proceso o fallo de E/S) en mitad de un `append` o durante el intercambio de `vistas/actual` porque el núcleo no incorpora ganchos de inyección de fallos.
-- **Configuración SQLite por defecto:** se utiliza el modo de journal por defecto de SQLite con `timeout=3` segundos; no se ha evaluado recuperación ante disco lleno (`ENOSPC`) ni corrupción parcial de páginas SQLite bajo cortes de alimentación.
+- **Sincronización POSIX (`os.fsync`) en evidencias y vistas, sin acreditación ante corte físico de energía:** la ingesta de evidencias (`cli.evidence`) y la publicación atómica de vistas (`core.rebuild`) invocan `os.fsync()` sobre cada archivo escrito y sobre sus directorios contenedores (`evidencia/`, `vistas/revision-*`, `vistas/` y el directorio raíz al crear `vistas/`). Esto reduce ventanas de pérdida de metadatos en sistemas POSIX locales, pero **no** sustituye pruebas de corte físico de alimentación (*power-loss testing*) ni garantiza persistencia en controladoras con caché volátil.
+- **Interrupción controlada (`SIGKILL`) y `ENOSPC` simulados en pruebas:** la suite cubre fallos simulados de `ENOSPC` durante la ingesta de evidencias y la generación de vistas, así como cortes `SIGKILL` sobre subprocesos antes de `os.link`, antes del `COMMIT` SQLite y antes de `Path.replace` sobre `vistas/actual`. Sigue pendiente validar estos escenarios bajo agotamiento real de disco y fallos de E/S del kernel.
+- **Configuración SQLite por defecto:** se utiliza el modo de journal por defecto de SQLite con `timeout=3` segundos; no se ha evaluado corrupción parcial de páginas SQLite bajo cortes reales de alimentación.
 
 ## 4. Límites de seguridad, concurrencia y operación
 
@@ -39,7 +39,7 @@ El diseño actual requiere un **único equipo Linux** con un **sistema de archiv
 
 Antes de plantear una versión estable o ampliar garantías, faltan como mínimo las siguientes verificaciones:
 
-1. **Inyección de fallos e interrupción:** pruebas controladas de interrupción (`SIGKILL` / fallo simulado de E/S) antes del commit SQLite, entre escritura de evidencia y `os.link`, y durante el reemplazo de `vistas/actual`.
+1. **Pruebas reales de corte de energía y E/S del kernel:** complementar las pruebas existentes de `SIGKILL` y `ENOSPC` simulado con escenarios de volumen lleno real y cortes de energía en dispositivos de bloque reales.
 2. **Matriz de sistemas de archivos reales en Linux:** ejecución sobre ext4, xfs y btrfs (además de tmpfs), y verificación explícita del fallo controlado en sistemas sin hardlinks o con disco lleno (`ENOSPC`).
 3. **Contención superior a 2 escritores:** pruebas con múltiples procesos concurrentes combinando `proponer`, `leer`, `auditar` y `publicar` para medir tiempos de espera y comportamiento ante `sqlite3.OperationalError: database is locked`.
 4. **Fuzzing y entradas malformadas:** pruebas sistemáticas sobre JSON límite, UTF-8 inválido en límites de búfer, nombres de archivo inesperados y corrupción deliberada de tablas/triggers SQLite.

@@ -2,7 +2,16 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
-## [0.1.0-beta.1] - Sin publicar (preparación local)
+## [0.1.0-beta.2] - 2026-12-17
+
+### Añadido y corregido
+- Durabilidad POSIX ante cortes (cierra #2):
+  - `registro.core`: helpers `fsync_stream`, `fsync_dir` (`O_RDONLY | O_DIRECTORY`) y `write_bytes_durable` con limpieza en fallo. `rebuild()` sincroniza cada vista, la generación completa y el directorio `vistas/` tras el reemplazo atómico de `vistas/actual`, eliminando `vistas/` vacío si falla la primera publicación.
+  - `registro.cli`: `evidence()` sincroniza el archivo temporal antes de `os.link` y sincroniza `evidencia/` tras enlazar (deshaciendo el enlace si falla `fsync_dir`).
+  - Pruebas en `tests/test_core.py` y `tests/test_cli_e2e.py` cubriendo orden de `fsync`, simulación `ENOSPC` y cortes reales con `SIGKILL`.
+- Guía rápida para usuarios nuevos sin jerga técnica en `README.md`.
+
+## [0.1.0-beta.1] - Publicación inicial
 
 ### Añadido
 - Paquete autónomo `src/registro/` sin dependencias externas en tiempo de ejecución:

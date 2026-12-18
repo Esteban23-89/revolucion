@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+import errno
 from hashlib import sha256
+import io
+import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from registro import cli, core
 from registro.core import Registro, conflicts, digest, encode, project, rebuild, validate
 
 
@@ -268,6 +274,182 @@ class TestRegistroCore(unittest.TestCase):
             with closing(reg.connect()) as db:
                 total = db.execute("SELECT COUNT(*) FROM eventos").fetchone()[0]
             self.assertEqual(total, 1)
+
+    def test_fsync_called_for_evidence_and_rebuild(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-fsync-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+
+            src = Path(tmpdir) / "entrada.txt"
+            src.write_text("evidencia durable", encoding="utf-8")
+
+            events_log: list[str] = []
+            real_fsync = os.fsync
+            real_link = os.link
+            real_fsync_dir = core.fsync_dir
+
+            def traced_fsync(fd: int) -> None:
+                events_log.append("fsync")
+                real_fsync(fd)
+
+            def traced_link(src_path: str | os.PathLike[str], dst_path: str | os.PathLike[str]) -> None:
+                events_log.append("link")
+                real_link(src_path, dst_path)
+
+            def traced_fsync_dir(directory: Path) -> None:
+                events_log.append(f"fsync_dir:{Path(directory).name}")
+                real_fsync_dir(directory)
+
+            with (
+                mock.patch("registro.core.os.fsync", side_effect=traced_fsync),
+                mock.patch("registro.cli.os.link", side_effect=traced_link),
+                mock.patch("registro.cli.fsync_dir", side_effect=traced_fsync_dir),
+            ):
+                ref = cli.evidence(reg, src)
+
+            self.assertIn("fsync", events_log)
+            self.assertIn("link", events_log)
+            self.assertIn("fsync_dir:evidencia", events_log)
+            # El archivo temporal se sincroniza antes de os.link y el directorio después
+            self.assertLess(events_log.index("fsync"), events_log.index("link"))
+            self.assertLess(events_log.index("link"), events_log.index("fsync_dir:evidencia"))
+
+            ev = make_event("ev-1", ruta=ref["ruta"], sha=ref["sha256"])
+            self.assertEqual(reg.append(ev), 1)
+
+            rebuild_log: list[str] = []
+            real_replace = Path.replace
+
+            def traced_rebuild_fsync(fd: int) -> None:
+                rebuild_log.append("fsync")
+                real_fsync(fd)
+
+            def traced_rebuild_fsync_dir(directory: Path) -> None:
+                rebuild_log.append(f"fsync_dir:{Path(directory).name}")
+                real_fsync_dir(directory)
+
+            def traced_replace(self_path: Path, target: Path) -> Path:
+                rebuild_log.append("replace")
+                return real_replace(self_path, target)
+
+            views_dir = root / "vistas"
+            with (
+                mock.patch("registro.core.os.fsync", side_effect=traced_rebuild_fsync),
+                mock.patch("registro.core.fsync_dir", side_effect=traced_rebuild_fsync_dir),
+                mock.patch.object(Path, "replace", traced_replace),
+            ):
+                generation = rebuild(reg, "exp-001", views_dir, after=0)
+
+            # 4 vistas + fsync_dir(root) al crear vistas/ + fsync_dir(generation) + fsync_dir(vistas)
+            self.assertGreaterEqual(rebuild_log.count("fsync"), 4)
+            self.assertIn(f"fsync_dir:{root.name}", rebuild_log)
+            self.assertIn(f"fsync_dir:{generation.name}", rebuild_log)
+            self.assertIn("fsync_dir:vistas", rebuild_log)
+            self.assertLess(rebuild_log.index(f"fsync_dir:{generation.name}"), rebuild_log.index("replace"))
+            self.assertLess(rebuild_log.index("replace"), rebuild_log.index("fsync_dir:vistas"))
+
+    def test_enospc_during_evidence_leaves_no_partial_or_broken_link(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-enospc-ev-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+
+            src = Path(tmpdir) / "entrada.txt"
+            src.write_text("evidencia sin espacio", encoding="utf-8")
+
+            enospc = OSError(errno.ENOSPC, "No space left on device")
+            with mock.patch("registro.core.os.fsync", side_effect=enospc):
+                with self.assertRaises(OSError) as ctx:
+                    cli.evidence(reg, src)
+            self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+
+            # No deben quedar archivos parciales ni temporales en evidencia/
+            self.assertEqual(list((root / "evidencia").iterdir()), [])
+            count, issues = reg.audit("exp-001")
+            self.assertEqual(count, 0)
+            self.assertEqual(issues, [])
+
+            # A través de cli.main devuelve código 2 ante ENOSPC con error JSON en stderr
+            stderr_buf = io.StringIO()
+            with mock.patch("registro.core.os.fsync", side_effect=enospc), redirect_stderr(stderr_buf):
+                rc = cli.main([str(root), "evidencia", str(src)])
+            self.assertEqual(rc, 2)
+            err_payload = json.loads(stderr_buf.getvalue())
+            self.assertIn("No space left on device", err_payload["error"])
+            self.assertEqual(list((root / "evidencia").iterdir()), [])
+
+    def test_enospc_during_rebuild_preserves_previous_views_and_cleans_staging(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-enospc-pub-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+
+            ev1 = write_evidence(root, "ev-01.md", "evidencia inicial")
+            self.assertEqual(reg.append(make_event("ev-1", ruta=ev1["ruta"], sha=ev1["sha256"])), 1)
+
+            views_dir = root / "vistas"
+            gen1 = rebuild(reg, "exp-001", views_dir, after=0)
+            actual = views_dir / "actual"
+            snap1 = {p.name: p.read_bytes() for p in sorted(gen1.glob("*.md"))}
+
+            self.assertEqual(reg.append(make_event("ev-2", base=1, ruta=ev1["ruta"], sha=ev1["sha256"])), 2)
+
+            real_write = core.write_bytes_durable
+            call_count = 0
+
+            def fail_on_second_view(path: Path, data: bytes) -> None:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 2:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                real_write(path, data)
+
+            with mock.patch("registro.core.write_bytes_durable", side_effect=fail_on_second_view):
+                with self.assertRaises(OSError) as ctx:
+                    rebuild(reg, "exp-001", views_dir, after=0)
+            self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+
+            # vistas/actual conserva la generación previa intacta y sin basura de staging
+            self.assertTrue(actual.is_symlink())
+            self.assertEqual(actual.resolve(), gen1.resolve())
+            self.assertEqual({p.name: p.read_bytes() for p in sorted(actual.resolve().glob("*.md"))}, snap1)
+            entries = sorted(p.name for p in views_dir.iterdir())
+            self.assertEqual(entries, sorted(["actual", gen1.name]))
+
+    def test_first_rebuild_failure_removes_empty_views_dir_and_partial_writes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-first-enospc-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+
+            target = Path(tmpdir) / "parcial.md"
+            with mock.patch("registro.core.os.fsync", side_effect=OSError(errno.ENOSPC, "No space")):
+                with self.assertRaises(OSError):
+                    core.write_bytes_durable(target, b"parcial")
+            self.assertFalse(target.exists())
+
+            views_dir = root / "vistas"
+            with mock.patch("registro.core.os.fsync", side_effect=OSError(errno.ENOSPC, "No space")):
+                with self.assertRaises(OSError):
+                    rebuild(reg, "exp-001", views_dir, after=0)
+            self.assertFalse(views_dir.exists())
+            self.assertEqual(cli.audit_views(reg, "exp-001", []), [])
+
+    def test_evidence_unlinks_if_dir_fsync_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-ev-dirfail-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+            src = Path(tmpdir) / "entrada.txt"
+            src.write_text("evidencia dir fail", encoding="utf-8")
+
+            with mock.patch("registro.cli.fsync_dir", side_effect=OSError(errno.EINVAL, "Invalid")):
+                with self.assertRaises(OSError):
+                    cli.evidence(reg, src)
+            self.assertEqual(list((root / "evidencia").iterdir()), [])
+            ref = cli.evidence(reg, src)
+            self.assertTrue((root / "evidencia" / ref["ruta"]).is_file())
 
 
 if __name__ == "__main__":

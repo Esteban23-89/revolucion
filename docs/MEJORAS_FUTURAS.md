@@ -2,9 +2,9 @@
 
 Lista de mejoras técnicas reales derivadas directamente del diseño actual y de las limitaciones registradas en `docs/LIMITACIONES.md`. Se presenta **sin calendario ni promesas de entrega**.
 
-1. **Durabilidad y pruebas de interrupción controlada:**
-   - Añadir sincronización explícita (`os.fsync`) al escribir evidencias, generar archivos de vistas y actualizar directorios padre tras `os.link` y `Path.replace`.
-   - Incorporar un arnés de inyección de fallos en pruebas para verificar recuperación determinista ante cortes previos al commit SQLite y durante la rotación de `vistas/actual`.
+1. **Durabilidad avanzada ante fallos de hardware y disco lleno real:**
+   - Ya incorporados `os.fsync` en evidencias, vistas y directorios padre junto con pruebas de `ENOSPC` simulado y `SIGKILL` en subprocesos.
+   - Pendiente: validar comportamiento ante agotamiento real de espacio en disco, cortes físicos de alimentación y fallos de E/S en sistemas de archivos reales.
 
 2. **Endurecimiento de acceso al sistema de archivos:**
    - Sustituir comprobaciones basadas solo en ruta (`is_symlink()`) por aperturas endurecidas (`os.O_NOFOLLOW`, validación de descriptor y operaciones relativas a descriptor de directorio donde corresponda) para reducir ventanas TOCTOU.

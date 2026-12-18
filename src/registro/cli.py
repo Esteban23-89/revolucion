@@ -14,7 +14,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from . import __version__
-from .core import IDENTIFIER, Registro, conflicts, project, queries, rebuild
+from .core import IDENTIFIER, Registro, conflicts, fsync_dir, fsync_stream, project, queries, rebuild
 
 MAX_EVIDENCE = 64 * 1024
 MAX_EVENT = 4096
@@ -79,14 +79,22 @@ def evidence(db, source):
     fingerprint = sha256(data).hexdigest()
     filename = f"ev-{fingerprint[:40]}.md"
     path = db.root / "evidencia" / filename
-    # Se publica completo antes de que alguien pueda referenciarlo.
+    # Se publica completo y sincronizado antes de que alguien pueda referenciarlo.
+    linked = False
     with NamedTemporaryFile(dir=path.parent) as temporary:
         temporary.write(data)
-        temporary.flush()
+        fsync_stream(temporary)
         try:
             os.link(temporary.name, path)
+            linked = True
         except FileExistsError:
             pass
+    if linked:
+        try:
+            fsync_dir(path.parent)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     if path.is_symlink():
         raise ValueError("evidencia indirecta")
     reference = {"ruta": filename, "sha256": fingerprint}
