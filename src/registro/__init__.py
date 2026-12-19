@@ -17,7 +17,7 @@ from .core import (
     validate,
 )
 
-__version__ = "0.1.0-beta.3"
+__version__ = "0.1.0-beta.4"
 
 __all__ = [
     "FIELDS",

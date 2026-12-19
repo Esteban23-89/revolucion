@@ -131,7 +131,22 @@ class TestRegistroCLI(unittest.TestCase):
     def test_version_flag(self) -> None:
         rc, _, _, stdout, _ = run_cli(None, ["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.1.0-beta.3", stdout)
+        self.assertIn("0.1.0-beta.4", stdout)
+
+    def test_audit_reports_fifo_views_without_holding_lock(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-fifo-views-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            self.assertEqual(run_cli(root, ["init", "exp-001"])[0], 0)
+            for label in ("novedades", "estado"):
+                with self.subTest(label=label):
+                    self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+                    view = root / "vistas" / "actual" / f"{label}.md"
+                    view.unlink()
+                    os.mkfifo(view)
+                    rc, result, _, _, _ = run_cli(root, ["auditar"])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("vista publicada ausente o ilegible", result["incidencias"])
+                    self.assertEqual(run_cli(root, ["leer"])[0], 0)
 
     def test_scenarios_obra_and_pagos_full_lifecycle(self) -> None:
         fixtures_all = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
@@ -427,7 +442,7 @@ class TestRegistroCLI(unittest.TestCase):
             pyz_cmd = [sys.executable, "-B", str(pyz_path)]
             rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
             self.assertEqual(rc_v, 0)
-            self.assertIn("0.1.0-beta.3", out_v)
+            self.assertIn("0.1.0-beta.4", out_v)
 
             root = base / "reg-pyz"
             ev_in = base / "ev.txt"

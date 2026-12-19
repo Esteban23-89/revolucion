@@ -1,14 +1,14 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.3`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.4`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
 El problema es que, cuando coordinan editando los mismos archivos de texto, el último que escribe pisa al anterior, una prueba puede alterarse sin dejar rastro y, si un agente dice «listo para lanzar» mientras otro dice «bloqueado por fallo», el desacuerdo desaparece.
 
-**Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial inmutable en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
+**Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial de solo anexado en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta `0.1.0-beta.3`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.4`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -35,11 +35,11 @@ Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servid
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.3`
+## ✨ Qué hace hoy la beta `0.1.0-beta.4`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
-- **Historial inmutable en SQLite:** `Registro.initialize()` crea la tabla `eventos` con triggers `BEFORE UPDATE` y `BEFORE DELETE` que bloquean cualquier modificación o borrado posterior; cada evento guarda su serialización canónica y su huella SHA-256 (`digest()`).
+- **Historial de solo anexado en SQLite:** los triggers impiden actualizaciones, borrados de filas y reinserciones que colisionan con el ID o la revisión. Cada evento guarda su serialización canónica y su huella SHA-256. Estas protecciones cubren cambios accidentales. Quien tenga acceso directo de escritura al archivo SQLite puede eliminarlo o modificarlo. La auditoría avisa si falta un trigger en un registro antiguo, sin aplicar una migración.
 - **Evidencias selladas por SHA-256:** `evidencia` valida archivos UTF-8 de 1 a 65.536 bytes (`64 KiB`), los enlaza de forma inmutable en `evidencia/ev-<sha256[:40]>.md` mediante temporal + `os.link` y comprueba la huella al registrar, insertar y auditar.
 - **Idempotencia estricta por `id`:** reenviar el mismo `id` con idéntico cuerpo canónico devuelve la revisión original (`rc=0`); reutilizar un `id` con distinto contenido falla (`rc=2`).
 - **Detección de conflictos sin auto-resolución:** `conflicts()` detecta pares `cierre` vs `bloqueo` sobre el mismo `intento` cuando `left_revision > right.base` y mantiene siempre `"aceptacion": "pendiente"` para revisión humana.
@@ -73,7 +73,7 @@ El ejemplo usa un directorio temporal limpio para no tocar tu repositorio. Prime
 WORK=$(mktemp -d)
 REG="$WORK/mi-registro"
 
-# Paso 1: abrir el expediente local y crear su SQLite inmutable
+# Paso 1: abrir el expediente local y crear su base SQLite
 PYTHONPATH=src python3 -B -m registro "$REG" init exp-001
 ```
 

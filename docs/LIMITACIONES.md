@@ -1,4 +1,4 @@
-# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.1`)
+# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.4`)
 
 Este documento detalla explícitamente qué depende de Linux y del sistema de archivos, qué garantías **no** están acreditadas en esta beta y qué pruebas previas aún faltan antes de considerar una versión estable.
 
@@ -26,9 +26,9 @@ El diseño actual requiere un **único equipo Linux** con un **sistema de archiv
 
 ## 4. Límites de seguridad, concurrencia y operación
 
-- **Defensa frente a enlaces simbólicos basada en ruta (no resistente a TOCTOU):** la CLI verifica `is_symlink()` antes de abrir rutas, lo que protege frente a configuraciones erróneas o enlaces estáticos, pero no implementa apertura endurecida con `O_NOFOLLOW` ni descriptores de directorio (`dir_fd`/`openat`) frente a un proceso local malicioso con permisos de escritura sobre el mismo directorio.
-- **Lectura de evidencia en núcleo sin cota de tamaño:** `cli.evidence()` limita la ingesta a `64 KiB`, pero `Registro.evidence()` usa `file.read_bytes()` sin límite explícito al re-verificar archivos en disco. Si un agente externo sustituye un archivo en `evidencia/` por uno de gran tamaño antes de `auditar`, el proceso intentará leerlo completo en memoria.
-- **Concurrencia acotada:** las pruebas cubren hasta 2 escritores concurrentes de la CLI. Con alta contención el tiempo de espera SQLite (`timeout=3` s) o la espera en `flock` pueden provocar latencia o errores.
+- **Acceso directo a SQLite:** los triggers protegen frente a cambios accidentales. Quien tenga escritura directa sobre el archivo puede modificarlo, reemplazarlo o borrarlo por completo. La auditoría informa de triggers ausentes sin instalarlos.
+- **Protección de rutas locales:** la lectura de evidencias y la auditoría CLI de vistas abren archivos regulares con `O_NOFOLLOW` y `O_NONBLOCK`. Las evidencias tienen una cota de 64 KiB y las vistas se cotejan con una cota derivada de la proyección. Los controles de directorios intermedios y publicación se basan en rutas y pueden verse afectados por cambios concurrentes de un proceso con permisos de escritura.
+- **Concurrencia acotada:** la suite cubre dos escritores de la CLI y dos solicitudes concurrentes a `Registro.append`, incluida la recuperación tras rollback. Con alta contención el tiempo de espera SQLite (`timeout=3` s) o la espera en `flock` pueden provocar latencia o errores.
 - **Un expediente por directorio:** `registro.json` fija un único `expediente` por directorio inicializado.
 - **Límites de tamaño y formato:** evidencia UTF-8 de `1` a `65536` bytes (`64 KiB`); evento JSON de hasta `4096` bytes; nota de `1` a `160` caracteres en una sola línea; identificadores en minúsculas de hasta 48 caracteres.
 - **Acumulación de generaciones de vistas:** cada ejecución exitosa de `publicar` crea un nuevo subdirectorio `vistas/revision-*` y actualiza `vistas/actual`, pero no elimina generaciones anteriores. En uso prolongado requiere limpieza manual fuera de los punteros activos.

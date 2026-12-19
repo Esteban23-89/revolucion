@@ -17,7 +17,7 @@ from . import __version__
 from .core import MAX_EVIDENCE as MAX_EVIDENCE
 from .core import (
     IDENTIFIER, Registro, conflicts, fsync_dir, fsync_stream,
-    project, queries, read_evidence, rebuild,
+    open_regular_file, project, queries, read_evidence, rebuild,
 )
 
 MAX_EVENT = 4096
@@ -117,8 +117,12 @@ def audit_views(db, case, events):
         return ["puntero de vistas inválido"]
     issues = []
     try:
-        with (generation / "novedades.md").open(encoding="utf-8") as file:
-            header = file.readline(256)
+        with open_regular_file(
+            generation / "novedades.md",
+            invalid="vista publicada ausente o ilegible",
+            symlink="vista indirecta: novedades",
+        ) as fd, os.fdopen(fd, "rb", closefd=False) as file:
+            header = file.readline(256).decode("utf-8")
         found = re.fullmatch(rf"# {case} · historial(?: desde revisión (\d+))? · revisión \d+\n", header)
         if not found:
             return ["cabecera de novedades inválida"]
@@ -128,14 +132,20 @@ def audit_views(db, case, events):
         for label, view, base in queries(after):
             expected = project(case, events, view, base).encode()
             target = generation / f"{label}.md"
-            if target.is_symlink():
-                issues.append(f"vista indirecta: {label}")
-                continue
-            with target.open("rb") as file:
-                if file.read(len(expected) + 1) != expected:
-                    issues.append(f"vista desactualizada o alterada: {label}")
+            try:
+                with open_regular_file(
+                    target,
+                    invalid="vista publicada ausente o ilegible",
+                    symlink=f"vista indirecta: {label}",
+                ) as fd, os.fdopen(fd, "rb", closefd=False) as file:
+                    if file.read(len(expected) + 1) != expected:
+                        issues.append(f"vista desactualizada o alterada: {label}")
+            except ValueError as error:
+                issues.append(str(error))
     except (OSError, UnicodeError):
         issues.append("vista publicada ausente o ilegible")
+    except ValueError as error:
+        issues.append(str(error))
     return issues
 
 
