@@ -1,4 +1,4 @@
-# Contrato técnico y de CLI (`0.1.0-beta.1`)
+# Contrato técnico y de CLI (`0.1.0-beta.4`)
 
 Este documento describe el comportamiento real implementado en `src/registro/core.py` y `src/registro/cli.py`. Durante la etapa beta, el contrato puede evolucionar entre versiones; no implica garantía de compatibilidad hacia atrás.
 
@@ -9,7 +9,7 @@ Cada directorio inicializado con `init` administra exactamente un expediente:
 ```text
 <root>/                       # permisos iniciales 0700 (no symlink)
 ├── registro.json             # {"esquema": 1, "expediente": "<case>"} (archivo de bloqueo flock)
-├── registro.sqlite3          # base SQLite inmutable (tabla `eventos` + triggers)
+├── registro.sqlite3          # base SQLite de solo anexado (tabla `eventos` + triggers)
 ├── <case>.md                 # tarjeta base del expediente
 ├── evidencia/                # archivos de evidencia nombrados ev-<sha256[:40]>.md
 └── vistas/                   # creado al ejecutar `publicar`
@@ -43,9 +43,11 @@ Cada evento recibido por `proponer` debe ser un objeto JSON UTF-8 de como máxim
   - El cuerpo del evento se codifica con `json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`.
   - Su huella almacenada en `eventos.huella` es `sha256(cuerpo.encode("utf-8")).hexdigest()`.
   - Cada archivo de evidencia debe ser texto UTF-8 no vacío de hasta `65536` bytes (`64 KiB`), se publica mediante archivo temporal + `os.link` como `evidencia/ev-<sha256[:40]>.md`, y su SHA-256 completo (64 hex) se verifica al registrar la evidencia, al insertar un evento y al auditar.
-- **Inmutabilidad del historial:**
+- **Protección del historial de solo anexado:**
   - La tabla `eventos` tiene `PRIMARY KEY (id)` y `UNIQUE (expediente, revision)`.
   - Los triggers `eventos_no_update` y `eventos_no_delete` abortan cualquier `UPDATE` o `DELETE` con el mensaje `historial inmutable`.
+  - El trigger `eventos_no_replace` aborta un `INSERT` si el ID o la pareja `(expediente, revision)` ya existe, incluso con `OR REPLACE`. La auditoría informa de los triggers ausentes, incluidos los de un registro antiguo, sin alterar su esquema.
+  - Los triggers protegen frente a cambios accidentales. El acceso directo de escritura al archivo SQLite permite modificarlo o borrarlo por completo.
   - La lectura (`read`) valida secuencialidad (`revision == 1, 2, ...`), huella SHA-256 de cada cuerpo, validez del esquema, coherencia de `id`/`expediente` y `base < revision`. Ante la primera inconsistencia devuelve únicamente el prefijo válido y un diagnóstico de corrupción.
 - **Idempotencia:**
   - Reenviar un evento con un `id` ya existente y cuerpo canónico idéntico devuelve la revisión original sin duplicar filas (`rc=0`).
@@ -60,6 +62,7 @@ Cada evento recibido por `proponer` debe ser un objeto JSON UTF-8 de como máxim
 - **Reconstrucción determinista de vistas:**
   - `publicar` genera 4 archivos Markdown (`estado.md`, `historial.md`, `conflictos.md`, `novedades.md`) dentro de un nuevo directorio `vistas/revision-*` bajo transacción `BEGIN IMMEDIATE` y luego reemplaza atómicamente el enlace simbólico `vistas/actual`.
   - Si existen incidencias de integridad (SQLite, tarjeta `<case>.md` o evidencia dañada/faltante), `publicar` devuelve código `1` y **no** reemplaza `vistas/actual`, preservando la última publicación válida.
+  - `rebuild()` rechaza un destino de vistas que sea un enlace simbólico o un archivo de otro tipo. La CLI audita archivos de vista regulares, sin seguir enlaces finales y con lecturas limitadas a la cabecera o al tamaño esperado más un byte.
   - Al restaurar la evidencia íntegra y volver a ejecutar `publicar`, los bytes generados de las 4 vistas coinciden de forma determinista con el mismo historial y cursor.
 
 ## 4. Subcomandos CLI y salidas JSON
@@ -72,7 +75,7 @@ registro [--version] <root> <subcomando> [argumentos]
 
 | Subcomando | Entrada / Opciones | Salida `stdout` (JSON) | Códigos de salida |
 | --- | --- | --- | --- |
-| `--version` | Sin `<root>` | `registro 0.1.0-beta.1` (texto) | `0` |
+| `--version` | Sin `<root>` | `registro 0.1.0-beta.4` (texto) | `0` |
 | `init <case>` | `<root>` no debe existir | `{"expediente": ..., "revision": 0}` | `0`, `2` |
 | `evidencia <file>` | Archivo regular UTF-8, `1..65536` B, no symlink | `{"ruta": "ev-....md", "sha256": "..."}` | `0`, `2` |
 | `proponer` | Evento JSON v1 por `stdin`, `<= 4096` B | `{"revision": <n>}` | `0`, `2` |

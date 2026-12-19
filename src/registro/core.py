@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import errno
 from hashlib import sha256
 from itertools import combinations
@@ -54,7 +54,8 @@ def write_bytes_durable(path, data):
         raise
 
 
-def read_evidence(path, *, invalid, symlink):
+@contextmanager
+def open_regular_file(path, *, invalid, symlink):
     # O_NONBLOCK permite inspeccionar un FIFO sin esperar a un escritor.
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -66,11 +67,17 @@ def read_evidence(path, *, invalid, symlink):
         raise
 
     try:
-        metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode):
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(invalid)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_evidence(path, *, invalid, symlink):
+    with open_regular_file(path, invalid=invalid, symlink=symlink) as fd:
         too_large = f"entrada superior a {MAX_EVIDENCE} bytes"
-        if metadata.st_size > MAX_EVIDENCE:
+        if os.fstat(fd).st_size > MAX_EVIDENCE:
             raise ValueError(too_large)
 
         # El archivo puede crecer después de fstat. Se lee como máximo un
@@ -82,8 +89,6 @@ def read_evidence(path, *, invalid, symlink):
                 return data
             data.extend(chunk)
         raise ValueError(too_large)
-    finally:
-        os.close(fd)
 
 
 class Registro:
@@ -102,6 +107,11 @@ class Registro:
                     cuerpo TEXT NOT NULL, huella TEXT NOT NULL,
                     UNIQUE(expediente, revision)
                 );
+                CREATE TRIGGER IF NOT EXISTS eventos_no_replace BEFORE INSERT ON eventos
+                WHEN EXISTS (SELECT 1 FROM eventos WHERE id = NEW.id)
+                  OR EXISTS (SELECT 1 FROM eventos
+                             WHERE expediente = NEW.expediente AND revision = NEW.revision)
+                BEGIN SELECT RAISE(ABORT, 'historial inmutable'); END;
                 CREATE TRIGGER IF NOT EXISTS eventos_no_update BEFORE UPDATE ON eventos
                 BEGIN SELECT RAISE(ABORT, 'historial inmutable'); END;
                 CREATE TRIGGER IF NOT EXISTS eventos_no_delete BEFORE DELETE ON eventos
@@ -181,7 +191,7 @@ class Registro:
                     "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'eventos'"
                 ).fetchall()
             }
-        for trigger in ("eventos_no_update", "eventos_no_delete"):
+        for trigger in ("eventos_no_update", "eventos_no_delete", "eventos_no_replace"):
             if trigger not in triggers:
                 issues.append(f"falta trigger de inmutabilidad: {trigger}")
         if not (self.root / f"{case}.md").is_file():
@@ -278,8 +288,15 @@ def rebuild(registry, case, directory, after=0):
         events, issue, _ = registry.read(case)
         if issue:
             raise ValueError(issue)
-        created_dir = not directory.exists()
-        directory.mkdir(exist_ok=True)
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            directory.mkdir()
+            created_dir = True
+        else:
+            if not stat.S_ISDIR(mode):
+                raise ValueError("directorio de vistas inválido")
+            created_dir = False
         generation = None
         pending = None
         try:

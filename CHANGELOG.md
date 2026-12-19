@@ -2,6 +2,13 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
+## [0.1.0-beta.4] - 2026-12-19
+
+- `rebuild()` rechaza enlaces simbólicos y otras rutas que no sean directorios como destino de vistas.
+- SQLite bloquea inserciones que reemplazarían un evento por ID o revisión del expediente. La auditoría informa de triggers ausentes sin migrar registros.
+- La CLI audita vistas con aperturas no bloqueantes, validación de archivo regular y lecturas acotadas.
+- Cinco pruebas nuevas cubren los tres cambios, la idempotencia concurrente y el reintento tras rollback.
+
 ## [0.1.0-beta.3] - 2026-12-19
 
 ### Corregido

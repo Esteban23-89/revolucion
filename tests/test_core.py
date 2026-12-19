@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stderr
 import errno
 from hashlib import sha256
@@ -12,6 +13,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from unittest import mock
 
@@ -161,6 +163,96 @@ class TestRegistroCore(unittest.TestCase):
                 with self.assertRaises(sqlite3.Error) as del_ctx:
                     db.execute("DELETE FROM eventos WHERE id = 'ev-a'")
                 self.assertIn("historial inmutable", str(del_ctx.exception))
+
+    def test_rebuild_rejects_symlink_and_non_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-views-path-") as tmpdir:
+            root = Path(tmpdir)
+            reg = Registro(root)
+            reg.initialize()
+            views = root / "vistas"
+            outside = root / "outside"
+            outside.mkdir()
+            views.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaisesRegex(ValueError, "directorio de vistas inválido"):
+                rebuild(reg, "exp-001", views)
+            self.assertEqual(list(outside.iterdir()), [])
+
+            views.unlink()
+            views.write_bytes(b"original")
+            with self.assertRaisesRegex(ValueError, "directorio de vistas inválido"):
+                rebuild(reg, "exp-001", views)
+            self.assertEqual(views.read_bytes(), b"original")
+
+    def test_replace_rejected_and_legacy_trigger_reported(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-replace-") as tmpdir:
+            root = Path(tmpdir)
+            (root / "exp-001.md").touch()
+            reg = Registro(root)
+            reg.initialize()
+            event = {
+                **make_event("ev-1"),
+                "evidencia": write_evidence(root, "ev-01.md", "evidencia"),
+            }
+            self.assertEqual(reg.append(event), 1)
+            with closing(reg.connect()) as db, db:
+                for event_id, revision in (("ev-1", 2), ("ev-2", 1)):
+                    with self.subTest(event_id=event_id, revision=revision):
+                        with self.assertRaisesRegex(sqlite3.IntegrityError, "historial inmutable"):
+                            db.execute(
+                                "INSERT OR REPLACE INTO eventos VALUES (?, ?, ?, ?, ?)",
+                                (event_id, "exp-001", revision, encode(event), digest(encode(event))),
+                            )
+            self.assertEqual(reg.read("exp-001")[:2], ([(1, event, digest(encode(event)))], None))
+            self.assertEqual(reg.audit("exp-001"), (1, []))
+
+            with closing(reg.connect()) as db, db:
+                db.execute("DROP TRIGGER eventos_no_replace")
+            expected = (1, ["falta trigger de inmutabilidad: eventos_no_replace"])
+            self.assertEqual(reg.audit("exp-001"), expected)
+            self.assertEqual(reg.audit("exp-001"), expected)
+
+    def test_concurrent_identical_appends_are_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-concurrent-") as tmpdir:
+            root = Path(tmpdir)
+            (root / "exp-001.md").touch()
+            reg = Registro(root)
+            reg.initialize()
+            event = {
+                **make_event("ev-1"),
+                "evidencia": write_evidence(root, "ev-01.md", "evidencia"),
+            }
+            ready = Barrier(2)
+
+            def append():
+                ready.wait(timeout=5)
+                return Registro(root).append(event)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(append) for _ in range(2)]
+                self.assertEqual([request.result(timeout=5) for request in requests], [1, 1])
+            self.assertEqual(reg.read("exp-001")[:2], ([(1, event, digest(encode(event)))], None))
+
+    def test_append_retries_after_writer_rollback(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-rollback-") as tmpdir:
+            root = Path(tmpdir)
+            (root / "exp-001.md").touch()
+            reg = Registro(root)
+            reg.initialize()
+            pending = {
+                **make_event("ev-1"),
+                "evidencia": write_evidence(root, "ev-01.md", "evidencia"),
+            }
+            request = {**pending, "id": "ev-2"}
+            writer = Registro(root)
+            with ThreadPoolExecutor(max_workers=1) as pool, closing(reg.connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                self.assertEqual(reg.insert(db, pending), 1)
+                with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                    pool.submit(writer.append, request).result(timeout=5)
+                db.rollback()
+                self.assertEqual(pool.submit(writer.append, request).result(timeout=5), 1)
+            self.assertEqual(reg.read("exp-001")[:2], ([(1, request, digest(encode(request)))], None))
 
     def test_rebuild_views_and_corruption_detection(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-views-") as tmpdir:
