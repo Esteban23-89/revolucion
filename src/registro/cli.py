@@ -14,9 +14,12 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from . import __version__
-from .core import IDENTIFIER, Registro, conflicts, fsync_dir, fsync_stream, project, queries, rebuild
+from .core import MAX_EVIDENCE as MAX_EVIDENCE
+from .core import (
+    IDENTIFIER, Registro, conflicts, fsync_dir, fsync_stream,
+    project, queries, read_evidence, rebuild,
+)
 
-MAX_EVIDENCE = 64 * 1024
 MAX_EVENT = 4096
 META_FILE = "registro.json"
 
@@ -69,10 +72,8 @@ def open_registry(root):
 
 
 def evidence(db, source):
-    if source.is_symlink() or not source.is_file():
-        raise ValueError("se requiere un archivo regular de evidencia")
-    with source.open("rb") as stream:
-        data = bounded_read(stream, MAX_EVIDENCE)
+    invalid = "se requiere un archivo regular de evidencia"
+    data = read_evidence(source, invalid=invalid, symlink=invalid)
     data.decode("utf-8")
     if not data:
         raise ValueError("evidencia vacía")

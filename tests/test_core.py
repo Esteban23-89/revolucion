@@ -240,6 +240,73 @@ class TestRegistroCore(unittest.TestCase):
             self.assertIn("falta trigger de inmutabilidad: eventos_no_update", issues_triggers)
             self.assertIn("falta trigger de inmutabilidad: eventos_no_delete", issues_triggers)
 
+    def test_evidence_accepts_exact_size_limit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-ev-limit-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+            source = Path(tmpdir) / "entrada.md"
+            source.write_bytes(b"x" * core.MAX_EVIDENCE)
+
+            reference = cli.evidence(reg, source)
+            event = make_event("ev-1", ruta=reference["ruta"], sha=reference["sha256"])
+            self.assertEqual(reg.append(event), 1)
+            self.assertEqual(reg.audit("exp-001"), (1, []))
+
+    def test_evidence_rejects_symlink_and_fifo_in_both_readers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-ev-types-") as tmpdir:
+            root = Path(tmpdir)
+            reference = write_evidence(root, "ev-01.md", "evidencia original")
+            path = root / "evidencia" / reference["ruta"]
+            event = {"evidencia": reference}
+            reg = Registro(root)
+            external = root / "externo.md"
+            path.replace(external)
+            path.symlink_to(external)
+
+            with self.assertRaisesRegex(ValueError, "symlink prohibido"):
+                reg.evidence(event)
+            with self.assertRaisesRegex(ValueError, "archivo regular"):
+                cli.evidence(reg, path)
+
+            path.unlink()
+            os.mkfifo(path)
+            with mock.patch("registro.core.os.read") as read:
+                with self.assertRaisesRegex(ValueError, "enlace roto"):
+                    reg.evidence(event)
+                with self.assertRaisesRegex(ValueError, "archivo regular"):
+                    cli.evidence(reg, path)
+                read.assert_not_called()
+
+    def test_evidence_rejects_oversize_and_bounds_read_if_size_changes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-ev-oversize-") as tmpdir:
+            root = Path(tmpdir)
+            reference = write_evidence(root, "ev-01.md", "evidencia original")
+            path = root / "evidencia" / reference["ruta"]
+            original_stat = path.stat()
+            with path.open("r+b") as stream:
+                stream.truncate(2 * core.MAX_EVIDENCE)
+            reg = Registro(root)
+            event = {"evidencia": reference}
+            error = f"entrada superior a {core.MAX_EVIDENCE} bytes"
+
+            for reader, args in ((reg.evidence, (event,)), (cli.evidence, (reg, path))):
+                with self.subTest(reader=reader.__module__):
+                    with mock.patch("registro.core.os.read") as read:
+                        with self.assertRaisesRegex(ValueError, error):
+                            reader(*args)
+                        read.assert_not_called()
+                    # Simula un tamaño observado antes de que crezca el archivo.
+                    with (
+                        mock.patch("registro.core.os.fstat", return_value=original_stat),
+                        mock.patch("registro.core.os.read", wraps=os.read) as read,
+                    ):
+                        with self.assertRaisesRegex(ValueError, error):
+                            reader(*args)
+                        self.assertEqual(read.call_args_list[0].args[1], core.MAX_EVIDENCE + 1)
+                        self.assertLessEqual(sum(call.args[1] for call in read.call_args_list),
+                                             core.MAX_EVIDENCE + 1)
+
     def test_idempotent_retry_verifies_evidence_and_adds_no_rows(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-retry-ev-") as tmpdir:
             root = Path(tmpdir)
