@@ -2,6 +2,11 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
+## [0.1.0-beta.3] - 2026-12-19
+
+### Corregido
+- La importación y la verificación de evidencias abren el archivo con `os.O_NOFOLLOW`, validan que el descriptor corresponde a un archivo regular con `os.fstat` y rechazan entradas de más de 64 KiB con lectura acotada.
+
 ## [0.1.0-beta.2] - 2026-12-17
 
 ### Añadido y corregido

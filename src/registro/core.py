@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import errno
 from hashlib import sha256
 from itertools import combinations
 import json
@@ -11,7 +12,10 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 from tempfile import mkdtemp
+
+MAX_EVIDENCE = 64 * 1024
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,47}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -50,6 +54,38 @@ def write_bytes_durable(path, data):
         raise
 
 
+def read_evidence(path, *, invalid, symlink):
+    # O_NONBLOCK permite inspeccionar un FIFO sin esperar a un escritor.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(symlink) from error
+        if error.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise ValueError(invalid) from error
+        raise
+
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError(invalid)
+        too_large = f"entrada superior a {MAX_EVIDENCE} bytes"
+        if metadata.st_size > MAX_EVIDENCE:
+            raise ValueError(too_large)
+
+        # El archivo puede crecer después de fstat. Se lee como máximo un
+        # byte extra para distinguir ese caso de un archivo en el límite.
+        data = bytearray()
+        while len(data) <= MAX_EVIDENCE:
+            chunk = os.read(fd, MAX_EVIDENCE + 1 - len(data))
+            if not chunk:
+                return data
+            data.extend(chunk)
+        raise ValueError(too_large)
+    finally:
+        os.close(fd)
+
+
 class Registro:
     def __init__(self, root):
         self.root = Path(root)
@@ -75,11 +111,12 @@ class Registro:
     def evidence(self, event):
         reference = event["evidencia"]
         file = self.root / "evidencia" / reference["ruta"]
-        if file.is_symlink():
-            raise ValueError(f"symlink prohibido: {reference['ruta']}")
-        if not file.is_file():
-            raise ValueError(f"enlace roto: {reference['ruta']}")
-        if sha256(file.read_bytes()).hexdigest() != reference["sha256"]:
+        data = read_evidence(
+            file,
+            invalid=f"enlace roto: {reference['ruta']}",
+            symlink=f"symlink prohibido: {reference['ruta']}",
+        )
+        if sha256(data).hexdigest() != reference["sha256"]:
             raise ValueError(f"huella de evidencia incorrecta: {reference['ruta']}")
 
     def append(self, event):

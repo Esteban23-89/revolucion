@@ -7,8 +7,8 @@ Lista de mejoras técnicas reales derivadas directamente del diseño actual y de
    - Pendiente: validar comportamiento ante agotamiento real de espacio en disco, cortes físicos de alimentación y fallos de E/S en sistemas de archivos reales.
 
 2. **Endurecimiento de acceso al sistema de archivos:**
-   - Sustituir comprobaciones basadas solo en ruta (`is_symlink()`) por aperturas endurecidas (`os.O_NOFOLLOW`, validación de descriptor y operaciones relativas a descriptor de directorio donde corresponda) para reducir ventanas TOCTOU.
-   - Aplicar un límite explícito de lectura en `Registro.evidence()` coherente con `MAX_EVIDENCE` al auditar o insertar eventos.
+   - Incorporado en `0.1.0-beta.3`: la importación y `Registro.evidence()` usan `os.O_NOFOLLOW` y validan el descriptor abierto. La lectura queda acotada por `MAX_EVIDENCE`.
+   - Pendiente: extender las aperturas endurecidas al resto de rutas y usar operaciones relativas a un descriptor de directorio donde corresponda.
 
 3. **Gestión de retención de generaciones en `vistas/`:**
    - Definir un subcomando o política segura de limpieza de directorios `vistas/revision-*` obsoletos sin interferir con lectores activos ni con el objetivo de `vistas/actual`.
