@@ -611,5 +611,122 @@ class TestRegistroCore(unittest.TestCase):
             self.assertTrue((root / "evidencia" / ref["ruta"]).is_file())
 
 
+    def test_prune_views_keeps_current_and_last_generations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-prune-keep-") as tmpdir:
+            root = Path(tmpdir)
+            reg = Registro(root)
+            reg.initialize()
+            views = root / "vistas"
+            views.mkdir()
+            names = [f"revision-000{i}" for i in range(1, 5)]
+            for index, name in enumerate(names):
+                generation = views / name
+                generation.mkdir()
+                (generation / "estado.md").write_text(name, encoding="utf-8")
+                os.utime(generation, ns=(1_000_000_000 + index, 1_000_000_000 + index))
+            (views / "actual").symlink_to(names[-1], target_is_directory=True)
+
+            result = reg.prune_views(keep=2)
+
+            self.assertEqual(result, {"eliminadas": names[:2], "conservadas": names[2:]})
+            self.assertEqual(sorted(p.name for p in views.iterdir()),
+                             sorted(["actual", *names[2:]]))
+            self.assertTrue((views / "actual").is_symlink())
+            self.assertEqual(os.readlink(views / "actual"), names[-1])
+            self.assertEqual((views / names[2] / "estado.md").read_text(encoding="utf-8"), names[2])
+
+            # El puntero actual nunca se borra aunque sea más antiguo que las últimas generaciones.
+            (views / "actual").unlink()
+            (views / "actual").symlink_to(names[2], target_is_directory=True)
+            newer = views / "revision-0005"
+            newer.mkdir()
+            os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
+            self.assertEqual(
+                reg.prune_views(keep=1),
+                {"eliminadas": [names[3]], "conservadas": [names[2], "revision-0005"]},
+            )
+            self.assertTrue((views / names[2]).is_dir())
+            self.assertFalse((views / names[3]).exists())
+            self.assertTrue(newer.is_dir())
+            self.assertEqual(os.readlink(views / "actual"), names[2])
+
+    def test_prune_views_never_follows_symlinks_or_leaves_views(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-prune-safe-") as tmpdir:
+            root = Path(tmpdir)
+            reg = Registro(root)
+            reg.initialize()
+            views = root / "vistas"
+            views.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "estado.md").write_text("fuera", encoding="utf-8")
+            for index, name in enumerate(("revision-0001", "revision-0002")):
+                generation = views / name
+                generation.mkdir()
+                os.utime(generation, ns=(1_000_000_000 + index, 1_000_000_000 + index))
+            (views / "revision-0003").symlink_to(outside, target_is_directory=True)
+            (views / "revision-archivo").write_text("no es generación", encoding="utf-8")
+            (views / "actual").symlink_to("revision-0002", target_is_directory=True)
+
+            self.assertEqual(reg.prune_views(keep=1),
+                             {"eliminadas": ["revision-0001"], "conservadas": ["revision-0002"]})
+            self.assertFalse((views / "revision-0001").exists())
+            self.assertTrue((views / "revision-0003").is_symlink())
+            self.assertTrue((views / "revision-archivo").is_file())
+            self.assertEqual((outside / "estado.md").read_text(encoding="utf-8"), "fuera")
+
+            # Puntero inválido o vistas/ no regular abortan sin borrar nada.
+            (views / "actual").unlink()
+            (views / "actual").write_text("no symlink", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "puntero de vistas inválido"):
+                reg.prune_views(keep=1)
+            self.assertTrue((views / "revision-0002").is_dir())
+
+            (views / "actual").unlink()
+            (views / "actual").symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "puntero de vistas inválido"):
+                reg.prune_views(keep=1)
+            self.assertEqual(list(outside.iterdir()), [outside / "estado.md"])
+
+            other_root = root / "otro"
+            other_root.mkdir()
+            real = other_root / "real"
+            real.mkdir()
+            other_views = other_root / "vistas"
+            other_views.symlink_to(real, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "directorio de vistas inválido"):
+                Registro(other_root).prune_views(keep=1)
+            self.assertEqual(list(real.iterdir()), [])
+            other_views.unlink()
+            other_views.write_text("archivo", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "directorio de vistas inválido"):
+                Registro(other_root).prune_views(keep=1)
+            self.assertEqual(other_views.read_text(encoding="utf-8"), "archivo")
+
+    def test_prune_views_rejects_keep_below_one(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-prune-keep-invalid-") as tmpdir:
+            root = Path(tmpdir)
+            reg = Registro(root)
+            reg.initialize()
+            views = root / "vistas"
+            views.mkdir()
+            generation = views / "revision-0001"
+            generation.mkdir()
+            for keep in (0, -1, True, 1.5):
+                with self.subTest(keep=keep):
+                    with self.assertRaisesRegex(ValueError, "keep >= 1"):
+                        reg.prune_views(keep=keep)
+                    self.assertTrue(generation.is_dir())
+
+    def test_prune_views_is_noop_without_views_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-prune-absent-") as tmpdir:
+            root = Path(tmpdir)
+            reg = Registro(root)
+            reg.initialize()
+            self.assertFalse((root / "vistas").exists())
+            self.assertEqual(reg.prune_views(keep=2), {"eliminadas": [], "conservadas": []})
+            self.assertFalse((root / "vistas").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

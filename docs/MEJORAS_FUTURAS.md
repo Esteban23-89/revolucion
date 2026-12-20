@@ -11,7 +11,8 @@ Lista de mejoras técnicas reales derivadas directamente del diseño actual y de
    - Pendiente: extender las aperturas endurecidas al resto de rutas y usar operaciones relativas a un descriptor de directorio donde corresponda.
 
 3. **Gestión de retención de generaciones en `vistas/`:**
-   - Definir un subcomando o política segura de limpieza de directorios `vistas/revision-*` obsoletos sin interferir con lectores activos ni con el objetivo de `vistas/actual`.
+   - Incorporado en `0.1.0-beta.5`: subcomando `limpiar-vistas [--mantener N]` y `Registro.prune_views(keep=2)` eliminan generaciones antiguas sin tocar el destino de `vistas/actual`, enlaces simbólicos ni las últimas `N` generaciones.
+   - Pendiente: evaluar una política automática opcional (por antigüedad o espacio) y validar el comportamiento con lectores concurrentes durante la limpieza.
 
 4. **Modelo explícito de resolución humana de conflictos:**
    - Diseñar una operación adicional en un esquema futuro (manteniendo inmutabilidad append-only) que permita registrar la decisión humana que resuelve un par en conflicto y reflejar su estado en `estado.md` y `conflictos.md`.

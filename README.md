@@ -1,6 +1,6 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.4`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.5`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
@@ -8,7 +8,7 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 **Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial de solo anexado en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta `0.1.0-beta.4`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.5`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -35,7 +35,7 @@ Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servid
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.4`
+## ✨ Qué hace hoy la beta `0.1.0-beta.5`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
@@ -136,7 +136,10 @@ Sintaxis general: `registro [--version] <root> <subcomando> [opciones]` (las res
 | `proponer` | Evento JSON v1 por `stdin` (`<= 4096` B) | Inserta revisión y devuelve `{"revision": N}` |
 | `leer [--desde N]` | Revisión base `N >= 0` | Devuelve novedades desde `N`, conflictos e incidencias |
 | `publicar [--desde N]` | Revisión base `N >= 0` | Rota atómicamente `vistas/actual/` o conserva la vista previa si hay corrupción |
+| `limpiar-vistas [--mantener N]` | Generaciones recientes a conservar (`N >= 1`, por defecto `2`) | Elimina generaciones antiguas `vistas/revision-*` y devuelve `{"conservadas": [...], "eliminadas": [...]}` |
 | `auditar [--desde N]` | Revisión base `N >= 0` | Verifica SQLite, huellas de evidencias y vistas publicadas |
+
+`limpiar-vistas` nunca elimina el destino de `vistas/actual` ni las últimas `N` generaciones, ignora enlaces simbólicos y archivos ajenos, y rechaza `--mantener` menor que `1` (`rc=2`). Si `vistas/` aún no existe, responde con listas vacías sin crear nada.
 
 Reglas mínimas del evento v1 para `proponer`:
 - 9 campos exactos sin claves duplicadas: `esquema` (`1`), `id`, `expediente`, `intento`, `base` (`<= ultima_revision`), `autor`, `operacion`, `campos` (dict), `evidencia` (dict `{"ruta", "sha256"}`).
@@ -176,7 +179,7 @@ python3 -B examples/demo.py --escenario obra --pyz dist/registro.pyz
 ## 🛡️ Seguridad, integridad y verificación
 
 - **Garantías reales:** verificación SHA-256 de cuerpos y evidencias, bloqueo local `fcntl.flock` entre llamadas CLI, preservación de `vistas/actual` ante fallo de `publicar` y permisos `0700` al inicializar.
-- **Límites documentados:** sin `fsync` explícito ni pruebas de `SIGKILL`, validación de symlinks por ruta (no resistente a TOCTOU local), `Registro.evidence()` sin cota en relectura y sin limpieza automática de generaciones `vistas/revision-*` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
+- **Límites documentados:** sin `fsync` explícito ni pruebas de `SIGKILL`, validación de symlinks por ruta (no resistente a TOCTOU local), `Registro.evidence()` sin cota en relectura y limpieza de generaciones `vistas/revision-*` solo manual mediante `limpiar-vistas` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
 
 ### Pruebas reproducibles offline
 
@@ -200,7 +203,7 @@ Líneas técnicas abiertas en [MEJORAS_FUTURAS.md](docs/MEJORAS_FUTURAS.md) y [L
 
 - **Durabilidad ante cortes:** `os.fsync` en archivos y directorios padre más pruebas con inyección de fallos (`SIGKILL`, `ENOSPC`).
 - **Endurecimiento POSIX:** aperturas con `O_NOFOLLOW` / `dir_fd` contra TOCTOU y cota de lectura en `Registro.evidence()`.
-- **Operación continua:** política segura de limpieza para `vistas/revision-*` y pruebas de contención con más de 2 escritores y distintos filesystems.
+- **Operación continua:** `limpiar-vistas` ya ofrece retención segura de generaciones `vistas/revision-*`; quedan pruebas de contención con más de 2 escritores y distintos filesystems.
 - **Resolución humana trazable:** futura operación append-only para cerrar conflictos registrados conservando el historial.
 - **Empaquetado opcional:** `pyproject.toml` (PEP 440) manteniendo el flujo offline `.pyz` y detección temprana de plataformas no compatibles.
 

@@ -1,4 +1,4 @@
-# Contrato técnico y de CLI (`0.1.0-beta.4`)
+# Contrato técnico y de CLI (`0.1.0-beta.5`)
 
 Este documento describe el comportamiento real implementado en `src/registro/core.py` y `src/registro/cli.py`. Durante la etapa beta, el contrato puede evolucionar entre versiones; no implica garantía de compatibilidad hacia atrás.
 
@@ -63,6 +63,7 @@ Cada evento recibido por `proponer` debe ser un objeto JSON UTF-8 de como máxim
   - `publicar` genera 4 archivos Markdown (`estado.md`, `historial.md`, `conflictos.md`, `novedades.md`) dentro de un nuevo directorio `vistas/revision-*` bajo transacción `BEGIN IMMEDIATE` y luego reemplaza atómicamente el enlace simbólico `vistas/actual`.
   - Si existen incidencias de integridad (SQLite, tarjeta `<case>.md` o evidencia dañada/faltante), `publicar` devuelve código `1` y **no** reemplaza `vistas/actual`, preservando la última publicación válida.
   - `rebuild()` rechaza un destino de vistas que sea un enlace simbólico o un archivo de otro tipo. La CLI audita archivos de vista regulares, sin seguir enlaces finales y con lecturas limitadas a la cabecera o al tamaño esperado más un byte.
+  - `prune_views(keep=2)` (subcomando `limpiar-vistas [--mantener N]`) ordena las generaciones `vistas/revision-*` por fecha de modificación y elimina las más antiguas conservando siempre el destino de `vistas/actual` y las últimas `N`. Solo considera directorios regulares: ignora enlaces simbólicos y archivos ajenos, no sigue enlaces al borrar y rechaza `keep < 1` (`rc=2`). Si `vistas/` no existe, no hace nada; si `vistas/` es un enlace o no es un directorio, o `vistas/actual` no es un symlink interno válido, aborta sin borrar.
   - Al restaurar la evidencia íntegra y volver a ejecutar `publicar`, los bytes generados de las 4 vistas coinciden de forma determinista con el mismo historial y cursor.
 
 ## 4. Subcomandos CLI y salidas JSON
@@ -75,12 +76,13 @@ registro [--version] <root> <subcomando> [argumentos]
 
 | Subcomando | Entrada / Opciones | Salida `stdout` (JSON) | Códigos de salida |
 | --- | --- | --- | --- |
-| `--version` | Sin `<root>` | `registro 0.1.0-beta.4` (texto) | `0` |
+| `--version` | Sin `<root>` | `registro 0.1.0-beta.5` (texto) | `0` |
 | `init <case>` | `<root>` no debe existir | `{"expediente": ..., "revision": 0}` | `0`, `2` |
 | `evidencia <file>` | Archivo regular UTF-8, `1..65536` B, no symlink | `{"ruta": "ev-....md", "sha256": "..."}` | `0`, `2` |
 | `proponer` | Evento JSON v1 por `stdin`, `<= 4096` B | `{"revision": <n>}` | `0`, `2` |
 | `leer [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "eventos", "expediente", "incidencias", "revision"}` | `0`, `1`, `2` |
 | `auditar [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "expediente", "incidencias", "revision"}` | `0`, `1`, `2` |
 | `publicar [--desde N]` | `0 <= N <= revision` | Como `auditar`, añadiendo `"vistas": "<ruta>"` si `incidencias` está vacía | `0`, `1`, `2` |
+| `limpiar-vistas [--mantener N]` | `N >= 1` (por defecto `2`) | `{"conservadas": [...], "eliminadas": [...]}` con nombres de generación | `0`, `2` |
 
 En errores manejados de código `2`, la CLI escribe `{"error": "<mensaje>"}` en `stderr`. Errores de sintaxis de argumentos gestionados por `argparse` escriben el mensaje de uso en `stderr` y también salen con código `2`.

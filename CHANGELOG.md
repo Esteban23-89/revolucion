@@ -2,6 +2,12 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
+## [0.1.0-beta.5] - 2026-12-20
+
+- `Registro.prune_views(keep=2)` y el subcomando `limpiar-vistas [--mantener N]` eliminan generaciones antiguas `vistas/revision-*` conservando el destino de `vistas/actual` y las últimas `N` generaciones.
+- La limpieza solo considera directorios regulares: ignora enlaces simbólicos y archivos ajenos, no sigue enlaces al borrar, valida `keep >= 1` y no falla si `vistas/` aún no existe. Rechaza `vistas/` no regular y punteros `vistas/actual` inválidos sin borrar nada.
+- Cuatro pruebas nuevas cubren retención, seguridad de enlaces, validación de `keep` y ausencia de `vistas/`, más una prueba de CLI para el subcomando.
+
 ## [0.1.0-beta.4] - 2026-12-19
 
 - `rebuild()` rechaza enlaces simbólicos y otras rutas que no sean directorios como destino de vistas.
