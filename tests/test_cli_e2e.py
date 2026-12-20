@@ -131,7 +131,7 @@ class TestRegistroCLI(unittest.TestCase):
     def test_version_flag(self) -> None:
         rc, _, _, stdout, _ = run_cli(None, ["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.1.0-beta.4", stdout)
+        self.assertIn("0.1.0-beta.5", stdout)
 
     def test_audit_reports_fifo_views_without_holding_lock(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-fifo-views-") as tmpdir:
@@ -148,7 +148,39 @@ class TestRegistroCLI(unittest.TestCase):
                     self.assertIn("vista publicada ausente o ilegible", result["incidencias"])
                     self.assertEqual(run_cli(root, ["leer"])[0], 0)
 
-    def test_scenarios_obra_and_pagos_full_lifecycle(self) -> None:
+    def test_limpiar_vistas_keeps_current_and_recent_generations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-prune-cli-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            self.assertEqual(run_cli(root, ["init", "exp-001"])[0], 0)
+            views = root / "vistas"
+            # Sin vistas/ todavía, limpiar-vistas no falla.
+            rc_none, out_none, _, _, _ = run_cli(root, ["limpiar-vistas"])
+            self.assertEqual(rc_none, 0)
+            self.assertEqual(out_none, {"conservadas": [], "eliminadas": []})
+
+            names = [f"revision-000{i}" for i in range(1, 4)]
+            for index, name in enumerate(names):
+                self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+                published = os.readlink(views / "actual")
+                (views / published).rename(views / name)
+                (views / "actual").unlink()
+                (views / "actual").symlink_to(name, target_is_directory=True)
+                os.utime(views / name, ns=(1_000_000_000 + index, 1_000_000_000 + index))
+            self.assertEqual(os.readlink(views / "actual"), names[-1])
+
+            rc, result, _, _, _ = run_cli(root, ["limpiar-vistas", "--mantener", "1"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(result, {"conservadas": [names[-1]], "eliminadas": names[:-1]})
+            self.assertTrue((views / names[-1]).is_dir())
+            self.assertFalse((views / names[0]).exists())
+            self.assertFalse((views / names[1]).exists())
+            self.assertEqual(os.readlink(views / "actual"), names[-1])
+            self.assertEqual(run_cli(root, ["auditar"])[0], 0)
+
+            rc_bad, _, err_bad, _, _ = run_cli(root, ["limpiar-vistas", "--mantener", "0"])
+            self.assertEqual(rc_bad, 2)
+            self.assertIsNotNone(err_bad)
+
         fixtures_all = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
         for escenario in ("obra", "pagos"):
             with self.subTest(escenario=escenario):
@@ -442,7 +474,7 @@ class TestRegistroCLI(unittest.TestCase):
             pyz_cmd = [sys.executable, "-B", str(pyz_path)]
             rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
             self.assertEqual(rc_v, 0)
-            self.assertIn("0.1.0-beta.4", out_v)
+            self.assertIn("0.1.0-beta.5", out_v)
 
             root = base / "reg-pyz"
             ev_in = base / "ev.txt"

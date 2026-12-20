@@ -4,10 +4,10 @@ Este documento describe los pasos técnicos para verificar y empaquetar una beta
 
 ## 1. Convención de versión
 
-- Versión actual en preparación: **`0.1.0-beta.4`** (definida en `src/registro/__init__.py` como `__version__`).
+- Versión actual en preparación: **`0.1.0-beta.5`** (definida en `src/registro/__init__.py` como `__version__`).
 - Formato elegido: SemVer para distribución fuente / `zipapp` offline.
 - **Alcance de la beta:** los triggers protegen el historial frente a cambios accidentales. El acceso directo de escritura al archivo SQLite permite alterarlo o borrarlo. La auditoría señala triggers ausentes sin actualizar registros previos.
-- **Nota sobre `pyproject.toml` y PEP 440:** esta beta no incluye `pyproject.toml` para no inventar ni exigir un backend de construcción externo no disponible offline. Si en una versión futura se adopta distribución Python estándar (wheel/sdist), la sintaxis PEP 440 equivalente a `0.1.0-beta.4` es `0.1.0b4`.
+- **Nota sobre `pyproject.toml` y PEP 440:** esta beta no incluye `pyproject.toml` para no inventar ni exigir un backend de construcción externo no disponible offline. Si en una versión futura se adopta distribución Python estándar (wheel/sdist), la sintaxis PEP 440 equivalente a `0.1.0-beta.5` es `0.1.0b5`.
 
 ## 2. Comprobaciones locales previas a release (offline)
 
@@ -41,11 +41,11 @@ python3 -B examples/demo.py --escenario pagos --pyz "$TMP_DIST/registro.pyz"
 rm -rf "$TMP_DIST"
 ```
 
-Criterio: todos los comandos terminan con código `0`, `--version` muestra `registro 0.1.0-beta.4`, y las pruebas de integración acreditan códigos de salida `0`, `1` y `2` sobre el `.pyz`.
+Criterio: todos los comandos terminan con código `0`, `--version` muestra `registro 0.1.0-beta.5`, y las pruebas de integración acreditan códigos de salida `0`, `1` y `2` sobre el `.pyz`.
 
 ## 3. Verificaciones documentales y de higiene antes de empaquetar
 
-- [ ] `src/registro/__init__.py` (`__version__`), `README.md`, `CHANGELOG.md` y `docs/CONTRATO.md` coinciden en `0.1.0-beta.4`.
+- [ ] `src/registro/__init__.py` (`__version__`), `README.md`, `CHANGELOG.md` y `docs/CONTRATO.md` coinciden en `0.1.0-beta.5`.
 - [ ] `CHANGELOG.md` describe exclusivamente cambios reales presentes en el árbol.
 - [ ] `docs/LIMITACIONES.md` enumera dependencias de Linux/filesystem, pruebas pendientes, portabilidad e interrupción no acreditadas.
 - [ ] No existen archivos temporales, `__pycache__/`, `*.pyc`, `dist/`, bases `.sqlite3` ni datos privados en el árbol fuente.
@@ -57,4 +57,4 @@ Esta carpeta **no** configura remotos Git, etiquetas ni publicaciones automátic
 
 1. Inicializar o preparar el repositorio limpio con historial real (sin commits simulados).
 2. Incorporar el archivo `LICENSE` decidido por el titular y completar los canales públicos reales en `docs/REPORTE_DE_FALLOS.md`.
-3. Adjuntar en el lanzamiento únicamente el artefacto verificado (`registro.pyz`) junto con su `SHA256SUMS` y notas basadas en `CHANGELOG.md`, manteniendo la etiqueta de pre-lanzamiento (`0.1.0-beta.4`) sin prometer compatibilidad estable ni adopción.
+3. Adjuntar en el lanzamiento únicamente el artefacto verificado (`registro.pyz`) junto con su `SHA256SUMS` y notas basadas en `CHANGELOG.md`, manteniendo la etiqueta de pre-lanzamiento (`0.1.0-beta.5`) sin prometer compatibilidad estable ni adopción.

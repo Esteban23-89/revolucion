@@ -168,6 +168,8 @@ def execute(db, case, args):
         if not isinstance(event, dict) or event.get("expediente") != case:
             raise ValueError("el expediente no corresponde a este registro")
         return {"revision": db.append(event)}, 0
+    if args.action == "limpiar-vistas":
+        return db.prune_views(args.mantener), 0
 
     events, issue, _ = db.read(case)
     revision = len(events)
@@ -200,6 +202,11 @@ def build_parser():
     actions.add_parser("init", help="inicializa un directorio de registro").add_argument("case", type=name)
     actions.add_parser("evidencia", help="incorpora un archivo UTF-8 de evidencia").add_argument("file", type=Path)
     actions.add_parser("proponer", help="lee un evento JSON por stdin")
+    actions.add_parser(
+        "limpiar-vistas",
+        help="elimina generaciones antiguas de vistas conservando el puntero y las recientes",
+    ).add_argument("--mantener", type=int, default=2, metavar="N",
+                   help="generaciones recientes a conservar (N >= 1, por defecto 2)")
     for action, help_text in (
         ("leer", "consulta eventos desde una revisión"),
         ("auditar", "verifica integridad de SQLite, evidencias y vistas"),

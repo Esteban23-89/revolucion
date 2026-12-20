@@ -179,6 +179,68 @@ class Registro:
             events.append((index, event, fingerprint))
         return events, None, transferred
 
+    def prune_views(self, keep=2):
+        """Elimina generaciones antiguas de vistas conservando el puntero y `keep` recientes."""
+        if type(keep) is not int or keep < 1:
+            raise ValueError("retención inválida: se requiere keep >= 1")
+        directory = self.root / "vistas"
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            return {"eliminadas": [], "conservadas": []}
+        if not stat.S_ISDIR(mode):
+            raise ValueError("directorio de vistas inválido")
+
+        current = directory / "actual"
+        try:
+            current_mode = current.lstat().st_mode
+        except FileNotFoundError:
+            current_name = None
+        else:
+            if not stat.S_ISLNK(current_mode):
+                raise ValueError("puntero de vistas inválido")
+            target = os.readlink(current)
+            if os.path.isabs(target) or "/" in target or target in {".", ".."}:
+                raise ValueError("puntero de vistas inválido")
+            if current.resolve().parent != directory.resolve():
+                raise ValueError("puntero de vistas inválido")
+            current_name = target
+
+        # Solo se consideran directorios regulares con el prefijo de generación.
+        # Enlaces simbólicos y archivos ajenos se ignoran sin seguirse.
+        generations = []
+        for entry in directory.iterdir():
+            if not entry.name.startswith("revision-"):
+                continue
+            try:
+                info = entry.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                generations.append((info.st_mtime_ns, entry.name))
+        generations.sort()
+
+        protected = {name for _, name in generations[-keep:]}
+        if current_name is not None:
+            protected.add(current_name)
+        removed = []
+        for _, name in generations:
+            if name in protected:
+                continue
+            path = directory / name
+            try:
+                path_mode = path.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(path_mode):
+                continue
+            shutil.rmtree(path)
+            removed.append(name)
+        if removed:
+            fsync_dir(directory)
+        conserved = [name for _, name in generations if name in protected]
+        return {"eliminadas": removed, "conservadas": conserved}
+
     def audit(self, case, views=None, after=0):
         events, corruption, _ = self.read(case)
         issues = []

@@ -1,4 +1,4 @@
-# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.4`)
+# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.5`)
 
 Este documento detalla explícitamente qué depende de Linux y del sistema de archivos, qué garantías **no** están acreditadas en esta beta y qué pruebas previas aún faltan antes de considerar una versión estable.
 
@@ -31,7 +31,7 @@ El diseño actual requiere un **único equipo Linux** con un **sistema de archiv
 - **Concurrencia acotada:** la suite cubre dos escritores de la CLI y dos solicitudes concurrentes a `Registro.append`, incluida la recuperación tras rollback. Con alta contención el tiempo de espera SQLite (`timeout=3` s) o la espera en `flock` pueden provocar latencia o errores.
 - **Un expediente por directorio:** `registro.json` fija un único `expediente` por directorio inicializado.
 - **Límites de tamaño y formato:** evidencia UTF-8 de `1` a `65536` bytes (`64 KiB`); evento JSON de hasta `4096` bytes; nota de `1` a `160` caracteres en una sola línea; identificadores en minúsculas de hasta 48 caracteres.
-- **Acumulación de generaciones de vistas:** cada ejecución exitosa de `publicar` crea un nuevo subdirectorio `vistas/revision-*` y actualiza `vistas/actual`, pero no elimina generaciones anteriores. En uso prolongado requiere limpieza manual fuera de los punteros activos.
+- **Acumulación de generaciones de vistas:** cada ejecución exitosa de `publicar` crea un nuevo subdirectorio `vistas/revision-*` y actualiza `vistas/actual`, pero no elimina generaciones anteriores. La limpieza es manual y acotada mediante `limpiar-vistas [--mantener N]`, que conserva el puntero actual y las últimas `N` generaciones; no existe una política automática por antigüedad ni por espacio en disco.
 - **Sin cierre integrado de aceptación humana:** el registro detecta conflictos y mantiene `"aceptacion": "pendiente"`, pero no incluye todavía una operación de resolución firmada que cierre un conflicto.
 - **Sin funciones de red ni control de acceso:** no incluye autenticación, cifrado en reposo, firmas criptográficas de autoría ni sincronización entre equipos.
 
@@ -43,5 +43,5 @@ Antes de plantear una versión estable o ampliar garantías, faltan como mínimo
 2. **Matriz de sistemas de archivos reales en Linux:** ejecución sobre ext4, xfs y btrfs (además de tmpfs), y verificación explícita del fallo controlado en sistemas sin hardlinks o con disco lleno (`ENOSPC`).
 3. **Contención superior a 2 escritores:** pruebas con múltiples procesos concurrentes combinando `proponer`, `leer`, `auditar` y `publicar` para medir tiempos de espera y comportamiento ante `sqlite3.OperationalError: database is locked`.
 4. **Fuzzing y entradas malformadas:** pruebas sistemáticas sobre JSON límite, UTF-8 inválido en límites de búfer, nombres de archivo inesperados y corrupción deliberada de tablas/triggers SQLite.
-5. **Retención y limpieza de vistas:** validación de crecimiento en disco tras múltiples publicaciones consecutivas y diseño de una política segura de limpieza.
+5. **Retención y limpieza de vistas:** `limpiar-vistas` cubre la limpieza segura de generaciones antiguas, pero falta validar el crecimiento en disco tras múltiples publicaciones consecutivas y definir si se desea una política automática de retención.
 6. **Empaquetado estándar alternativo (si se decide):** pruebas de construcción e instalación en entornos aislados únicamente si en el futuro se incorpora `pyproject.toml` con un backend de construcción disponible.
