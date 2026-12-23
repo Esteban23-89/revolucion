@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 from threading import Barrier
+import types
 import unittest
 from unittest import mock
 
@@ -610,6 +611,44 @@ class TestRegistroCore(unittest.TestCase):
             ref = cli.evidence(reg, src)
             self.assertTrue((root / "evidencia" / ref["ruta"]).is_file())
 
+
+    def test_check_platform_support_passes_on_linux(self) -> None:
+        self.assertIsNone(core.check_platform_support())
+
+    def test_check_platform_support_reports_missing_fcntl(self) -> None:
+        with mock.patch.dict(sys.modules, {"fcntl": None}):
+            with self.assertRaisesRegex(core.PlatformSupportError, "fcntl"):
+                core.check_platform_support()
+
+    def test_check_platform_support_reports_missing_os_primitives(self) -> None:
+        for attribute, label in (
+            ("link", "os.link"),
+            ("symlink", "os.symlink"),
+            ("O_NOFOLLOW", "os.O_NOFOLLOW"),
+            ("O_NONBLOCK", "os.O_NONBLOCK"),
+        ):
+            with self.subTest(attribute=attribute):
+                fake_os = types.ModuleType("fake_os")
+                fake_os.__dict__.update(os.__dict__)
+                delattr(fake_os, attribute)
+                with mock.patch("registro.core.os", fake_os):
+                    with self.assertRaisesRegex(core.PlatformSupportError, label):
+                        core.check_platform_support()
+
+    def test_cli_reports_unsupported_platform_with_controlled_exit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-platform-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.dict(sys.modules, {"fcntl": None}),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = cli.main([str(root), "init", "exp-001"])
+            self.assertEqual(rc, 2)
+            payload = json.loads(stderr_buf.getvalue())
+            self.assertIn("plataforma o sistema de archivos no compatible", payload["error"])
+            self.assertIn("fcntl", payload["error"])
+            self.assertFalse(root.exists())
 
     def test_prune_views_keeps_current_and_last_generations(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-prune-keep-") as tmpdir:

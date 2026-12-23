@@ -7,7 +7,9 @@ from .core import (
     HASH,
     IDENTIFIER,
     OPERATIONS,
+    PlatformSupportError,
     Registro,
+    check_platform_support,
     conflicts,
     digest,
     encode,
@@ -17,15 +19,17 @@ from .core import (
     validate,
 )
 
-__version__ = "0.1.0-beta.5"
+__version__ = "0.1.0-beta.6"
 
 __all__ = [
     "FIELDS",
     "HASH",
     "IDENTIFIER",
     "OPERATIONS",
+    "PlatformSupportError",
     "Registro",
     "__version__",
+    "check_platform_support",
     "conflicts",
     "digest",
     "encode",

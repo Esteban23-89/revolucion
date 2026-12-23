@@ -2,6 +2,12 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
+## [0.1.0-beta.6] - 2026-12-22
+
+- `check_platform_support()` en `registro.core` detecta de forma temprana la ausencia de `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` u `os.O_NONBLOCK` y lanza `PlatformSupportError` con un diagnóstico claro.
+- La CLI ejecuta la comprobación al arrancar cada subcomando y, si la plataforma no es compatible, responde con `{"error": "<mensaje>"}` y código de salida `2` en lugar de trazas `ImportError`/`AttributeError`. La importación de `fcntl` queda tolerante a su ausencia para permitir el diagnóstico.
+- Cuatro pruebas nuevas simulan la ausencia de `fcntl` y de cada primitiva `os` y verifican el mensaje diagnóstico y el código de salida controlado de la CLI.
+
 ## [0.1.0-beta.5] - 2026-12-20
 
 - `Registro.prune_views(keep=2)` y el subcomando `limpiar-vistas [--mantener N]` eliminan generaciones antiguas `vistas/revision-*` conservando el destino de `vistas/actual` y las últimas `N` generaciones.

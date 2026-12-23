@@ -131,7 +131,7 @@ class TestRegistroCLI(unittest.TestCase):
     def test_version_flag(self) -> None:
         rc, _, _, stdout, _ = run_cli(None, ["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.1.0-beta.5", stdout)
+        self.assertIn("0.1.0-beta.6", stdout)
 
     def test_audit_reports_fifo_views_without_holding_lock(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-fifo-views-") as tmpdir:
@@ -474,7 +474,7 @@ class TestRegistroCLI(unittest.TestCase):
             pyz_cmd = [sys.executable, "-B", str(pyz_path)]
             rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
             self.assertEqual(rc_v, 0)
-            self.assertIn("0.1.0-beta.5", out_v)
+            self.assertIn("0.1.0-beta.6", out_v)
 
             root = base / "reg-pyz"
             ev_in = base / "ev.txt"

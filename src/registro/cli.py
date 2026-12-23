@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 from hashlib import sha256
 import json
 import os
@@ -16,7 +19,7 @@ from tempfile import NamedTemporaryFile
 from . import __version__
 from .core import MAX_EVIDENCE as MAX_EVIDENCE
 from .core import (
-    IDENTIFIER, Registro, conflicts, fsync_dir, fsync_stream,
+    IDENTIFIER, Registro, check_platform_support, conflicts, fsync_dir, fsync_stream,
     open_regular_file, project, queries, read_evidence, rebuild,
 )
 
@@ -150,6 +153,7 @@ def audit_views(db, case, events):
 
 
 def run(args):
+    check_platform_support()
     if args.action == "init":
         return initialize(args.root, args.case), 0
     db, case = open_registry(args.root)

@@ -1,6 +1,6 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.5`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.6`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
@@ -8,7 +8,7 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 **Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial de solo anexado en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta `0.1.0-beta.5`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.6`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -35,7 +35,7 @@ Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servid
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.5`
+## ✨ Qué hace hoy la beta `0.1.0-beta.6`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
@@ -45,6 +45,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 - **Detección de conflictos sin auto-resolución:** `conflicts()` detecta pares `cierre` vs `bloqueo` sobre el mismo `intento` cuando `left_revision > right.base` y mantiene siempre `"aceptacion": "pendiente"` para revisión humana.
 - **Publicación atómica de 4 vistas Markdown:** `rebuild()` genera `estado.md`, `historial.md`, `conflictos.md` y `novedades.md` bajo transacción `BEGIN IMMEDIATE` y rota atómicamente el enlace simbólico `vistas/actual`; si `audit()` detecta corrupción (`rc=1`), conserva intacta la vista previa.
 - **Cero dependencias:** funciona únicamente con la biblioteca estándar de Python 3.10+ y puede empaquetarse offline como `zipapp` (`.pyz`).
+- **Comprobación temprana de portabilidad POSIX:** al arrancar cualquier subcomando, la CLI verifica `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`; si falta alguno responde con un error JSON claro y código `2` en lugar de una traza `ImportError`/`AttributeError`.
 
 | Incluido hoy | Fuera de alcance en esta beta |
 | --- | --- |
@@ -58,6 +59,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 ## 📋 Requisitos
 
 - Linux con sistema de archivos POSIX local que soporte enlaces duros (`os.link`), enlaces simbólicos, `rename(2)` atómico sobre enlace simbólico y bloqueos `fcntl.flock` (p. ej. `ext4`, `xfs`, `btrfs` o `tmpfs`).
+- La CLI comprueba al arrancar que existan `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`; esta comprobación detecta ausencias de plataforma/biblioteca, no sondea las capacidades efectivas de cada sistema de archivos.
 - Python 3.10 o superior con módulo `sqlite3` habilitado.
 - Sin dependencias externas en tiempo de ejecución, construcción ni pruebas.
 
@@ -151,7 +153,7 @@ Reglas mínimas del evento v1 para `proponer`:
 | --- | --- |
 | `0` | Operación completada sin incidencias de integridad (puede haber conflictos pendientes de revisión humana). |
 | `1` | Integridad comprometida en `leer`, `publicar` o `auditar` (y vistas desactualizadas/alteradas en `auditar`). |
-| `2` | Error de argumentos, esquema, entrada inválida, mutación bajo ID repetido, symlink prohibido o error de E/S/SQLite. |
+| `2` | Error de argumentos, esquema, entrada inválida, plataforma POSIX no compatible, mutación bajo ID repetido, symlink prohibido o error de E/S/SQLite. |
 
 ---
 
