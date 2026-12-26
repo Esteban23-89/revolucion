@@ -181,6 +181,7 @@ class TestRegistroCLI(unittest.TestCase):
             self.assertEqual(rc_bad, 2)
             self.assertIsNotNone(err_bad)
 
+    def test_scenarios_obra_and_pagos_full_lifecycle(self) -> None:
         fixtures_all = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
         for escenario in ("obra", "pagos"):
             with self.subTest(escenario=escenario):

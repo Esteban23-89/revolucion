@@ -24,12 +24,14 @@ Es un **archivador oficial en tu carpeta** para que varias personas o IAs trabaj
 **¿Qué necesitas?**  
 Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servidores).
 
-**Pruébalo en 3 pasos sin riesgo (en una carpeta vacía):**
+**Pruébalo en 4 pasos sin riesgo (en una carpeta vacía):**
 1. **Empaqueta o descarga el programa en un solo archivo** (`python3 scripts/build_zipapp.py --output registro.pyz`) y crea tu primer archivador:  
    `python3 registro.pyz ./mi-carpeta init mi-primera-tarea`
 2. **Guarda una prueba o nota** (queda sellada para que nadie la altere):  
    `python3 registro.pyz ./mi-carpeta evidencia mi-nota.txt`
-3. **Mira el resumen legible en Markdown** en `./mi-carpeta/vistas/actual/estado.md`.
+3. **Genera el resumen Markdown:**  
+   `python3 registro.pyz ./mi-carpeta publicar`
+4. **Mira el resumen legible en Markdown** en `./mi-carpeta/vistas/actual/estado.md`.
 
 *Si algo sale mal o ves un error, no borres archivos a mano: ejecuta `auditar` para ver exactamente qué ocurrió.*
 
@@ -180,8 +182,8 @@ python3 -B examples/demo.py --escenario obra --pyz dist/registro.pyz
 
 ## 🛡️ Seguridad, integridad y verificación
 
-- **Garantías reales:** verificación SHA-256 de cuerpos y evidencias, bloqueo local `fcntl.flock` entre llamadas CLI, preservación de `vistas/actual` ante fallo de `publicar` y permisos `0700` al inicializar.
-- **Límites documentados:** sin `fsync` explícito ni pruebas de `SIGKILL`, validación de symlinks por ruta (no resistente a TOCTOU local), `Registro.evidence()` sin cota en relectura y limpieza de generaciones `vistas/revision-*` solo manual mediante `limpiar-vistas` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
+- **Garantías reales:** verificación SHA-256 de cuerpos y evidencias, `os.fsync` en evidencias, vistas y directorios padre (probado con `ENOSPC` y `SIGKILL`), aperturas endurecidas (`O_NOFOLLOW`, `O_NONBLOCK`, `fstat` y cota de lectura de 64 KiB en evidencias y vistas), bloqueo local `fcntl.flock` entre llamadas CLI, preservación de `vistas/actual` ante fallo de `publicar` y permisos `0700` al inicializar.
+- **Límites documentados:** el `dir_fd` completo, las pruebas con más de 2 escritores, el corte eléctrico físico, la compatibilidad fuera de Linux y la migración automática de esquema siguen pendientes; la limpieza de generaciones `vistas/revision-*` es manual mediante `limpiar-vistas` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
 
 ### Pruebas reproducibles offline
 
@@ -203,11 +205,10 @@ REGISTRO_CLI_PYZ="$PWD/dist/registro.pyz" PYTHONDONTWRITEBYTECODE=1 python3 -B -
 
 Líneas técnicas abiertas en [MEJORAS_FUTURAS.md](docs/MEJORAS_FUTURAS.md) y [LIMITACIONES.md](docs/LIMITACIONES.md), sin calendario artificial ni compromisos de entrega:
 
-- **Durabilidad ante cortes:** `os.fsync` en archivos y directorios padre más pruebas con inyección de fallos (`SIGKILL`, `ENOSPC`).
-- **Endurecimiento POSIX:** aperturas con `O_NOFOLLOW` / `dir_fd` contra TOCTOU y cota de lectura en `Registro.evidence()`.
+- **Durabilidad y endurecimiento POSIX:** `os.fsync`, `O_NOFOLLOW`, `O_NONBLOCK`, `fstat` y cotas de lectura ya están en la beta; quedan pendientes `dir_fd` completo y pruebas ante corte eléctrico o disco lleno real.
 - **Operación continua:** `limpiar-vistas` ya ofrece retención segura de generaciones `vistas/revision-*`; quedan pruebas de contención con más de 2 escritores y distintos filesystems.
 - **Resolución humana trazable:** futura operación append-only para cerrar conflictos registrados conservando el historial.
-- **Empaquetado opcional:** `pyproject.toml` (PEP 440) manteniendo el flujo offline `.pyz` y detección temprana de plataformas no compatibles.
+- **Empaquetado y migración:** `pyproject.toml` (PEP 440) manteniendo el flujo offline `.pyz`, migración explícita de esquema y CI automático en Python 3.10–3.14.
 
 ---
 

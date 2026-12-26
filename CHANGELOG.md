@@ -17,7 +17,8 @@ Este archivo registra únicamente cambios reales presentes en este repositorio. 
 ## [0.1.0-beta.4] - 2026-12-19
 
 - `rebuild()` rechaza enlaces simbólicos y otras rutas que no sean directorios como destino de vistas.
-- SQLite bloquea inserciones que reemplazarían un evento por ID o revisión del expediente. La auditoría informa de triggers ausentes sin migrar registros.
+- SQLite bloquea inserciones que reemplazarían un evento por ID o revisión del expediente (`eventos_no_replace`). La auditoría informa de triggers ausentes sin migrar registros.
+  - **Nota de actualización desde `0.1.0-beta.2`/`beta.3`:** en registros antiguos sin `eventos_no_replace`, `leer` y `publicar` devolverán `rc=1` hasta añadir el trigger ejecutando `Registro(root).initialize()`.
 - La CLI audita vistas con aperturas no bloqueantes, validación de archivo regular y lecturas acotadas.
 - Cinco pruebas nuevas cubren los tres cambios, la idempotencia concurrente y el reintento tras rollback.
 
