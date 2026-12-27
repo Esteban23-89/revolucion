@@ -24,4 +24,5 @@ Lista de mejoras técnicas reales derivadas directamente del diseño actual y de
    - Incorporar `pyproject.toml` únicamente cuando se defina un backend de construcción disponible en el entorno de publicación, alineando la versión a formato PEP 440 (p. ej. `0.1.0b1`) y manteniendo el `zipapp` offline como ruta sin dependencias.
 
 7. **Clarificación de portabilidad:**
-   - Detectar de forma temprana plataformas no compatibles (p. ej. ausencia de `fcntl` o sistema de archivos sin soporte de `os.link`/symlinks) con mensajes diagnósticos claros, y evaluar pruebas reales en otros sistemas POSIX si se decide ampliar soporte más allá de Linux.
+   - Incorporado en `0.1.0-beta.6`: `check_platform_support()` comprueba al arrancar la CLI la presencia de `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`, con mensaje diagnóstico claro y código de salida `2` si falta alguno.
+   - Pendiente: evaluar pruebas reales en otros sistemas POSIX si se decide ampliar soporte más allá de Linux y validar capacidades efectivas de sistemas de archivos concretos (hardlinks, symlinks, `flock`, `rename(2)`).

@@ -1,6 +1,6 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.5`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.6`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
@@ -8,7 +8,7 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 **Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial de solo anexado en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta `0.1.0-beta.5`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.6`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -24,18 +24,20 @@ Es un **archivador oficial en tu carpeta** para que varias personas o IAs trabaj
 **¿Qué necesitas?**  
 Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servidores).
 
-**Pruébalo en 3 pasos sin riesgo (en una carpeta vacía):**
+**Pruébalo en 4 pasos sin riesgo (en una carpeta vacía):**
 1. **Empaqueta o descarga el programa en un solo archivo** (`python3 scripts/build_zipapp.py --output registro.pyz`) y crea tu primer archivador:  
    `python3 registro.pyz ./mi-carpeta init mi-primera-tarea`
 2. **Guarda una prueba o nota** (queda sellada para que nadie la altere):  
    `python3 registro.pyz ./mi-carpeta evidencia mi-nota.txt`
-3. **Mira el resumen legible en Markdown** en `./mi-carpeta/vistas/actual/estado.md`.
+3. **Genera el resumen Markdown:**  
+   `python3 registro.pyz ./mi-carpeta publicar`
+4. **Mira el resumen legible en Markdown** en `./mi-carpeta/vistas/actual/estado.md`.
 
 *Si algo sale mal o ves un error, no borres archivos a mano: ejecuta `auditar` para ver exactamente qué ocurrió.*
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.5`
+## ✨ Qué hace hoy la beta `0.1.0-beta.6`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
@@ -45,6 +47,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 - **Detección de conflictos sin auto-resolución:** `conflicts()` detecta pares `cierre` vs `bloqueo` sobre el mismo `intento` cuando `left_revision > right.base` y mantiene siempre `"aceptacion": "pendiente"` para revisión humana.
 - **Publicación atómica de 4 vistas Markdown:** `rebuild()` genera `estado.md`, `historial.md`, `conflictos.md` y `novedades.md` bajo transacción `BEGIN IMMEDIATE` y rota atómicamente el enlace simbólico `vistas/actual`; si `audit()` detecta corrupción (`rc=1`), conserva intacta la vista previa.
 - **Cero dependencias:** funciona únicamente con la biblioteca estándar de Python 3.10+ y puede empaquetarse offline como `zipapp` (`.pyz`).
+- **Comprobación temprana de portabilidad POSIX:** al arrancar cualquier subcomando, la CLI verifica `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`; si falta alguno responde con un error JSON claro y código `2` en lugar de una traza `ImportError`/`AttributeError`.
 
 | Incluido hoy | Fuera de alcance en esta beta |
 | --- | --- |
@@ -58,6 +61,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 ## 📋 Requisitos
 
 - Linux con sistema de archivos POSIX local que soporte enlaces duros (`os.link`), enlaces simbólicos, `rename(2)` atómico sobre enlace simbólico y bloqueos `fcntl.flock` (p. ej. `ext4`, `xfs`, `btrfs` o `tmpfs`).
+- La CLI comprueba al arrancar que existan `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`; esta comprobación detecta ausencias de plataforma/biblioteca, no sondea las capacidades efectivas de cada sistema de archivos.
 - Python 3.10 o superior con módulo `sqlite3` habilitado.
 - Sin dependencias externas en tiempo de ejecución, construcción ni pruebas.
 
@@ -151,7 +155,7 @@ Reglas mínimas del evento v1 para `proponer`:
 | --- | --- |
 | `0` | Operación completada sin incidencias de integridad (puede haber conflictos pendientes de revisión humana). |
 | `1` | Integridad comprometida en `leer`, `publicar` o `auditar` (y vistas desactualizadas/alteradas en `auditar`). |
-| `2` | Error de argumentos, esquema, entrada inválida, mutación bajo ID repetido, symlink prohibido o error de E/S/SQLite. |
+| `2` | Error de argumentos, esquema, entrada inválida, plataforma POSIX no compatible, mutación bajo ID repetido, symlink prohibido o error de E/S/SQLite. |
 
 ---
 
@@ -178,8 +182,8 @@ python3 -B examples/demo.py --escenario obra --pyz dist/registro.pyz
 
 ## 🛡️ Seguridad, integridad y verificación
 
-- **Garantías reales:** verificación SHA-256 de cuerpos y evidencias, bloqueo local `fcntl.flock` entre llamadas CLI, preservación de `vistas/actual` ante fallo de `publicar` y permisos `0700` al inicializar.
-- **Límites documentados:** sin `fsync` explícito ni pruebas de `SIGKILL`, validación de symlinks por ruta (no resistente a TOCTOU local), `Registro.evidence()` sin cota en relectura y limpieza de generaciones `vistas/revision-*` solo manual mediante `limpiar-vistas` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
+- **Garantías reales:** verificación SHA-256 de cuerpos y evidencias, `os.fsync` en evidencias, vistas y directorios padre (probado con `ENOSPC` y `SIGKILL`), aperturas endurecidas (`O_NOFOLLOW`, `O_NONBLOCK`, `fstat` y cota de lectura de 64 KiB en evidencias y vistas), bloqueo local `fcntl.flock` entre llamadas CLI, preservación de `vistas/actual` ante fallo de `publicar` y permisos `0700` al inicializar.
+- **Límites documentados:** el `dir_fd` completo, las pruebas con más de 2 escritores, el corte eléctrico físico, la compatibilidad fuera de Linux y la migración automática de esquema siguen pendientes; la limpieza de generaciones `vistas/revision-*` es manual mediante `limpiar-vistas` (ver [LIMITACIONES.md](docs/LIMITACIONES.md)).
 
 ### Pruebas reproducibles offline
 
@@ -201,11 +205,10 @@ REGISTRO_CLI_PYZ="$PWD/dist/registro.pyz" PYTHONDONTWRITEBYTECODE=1 python3 -B -
 
 Líneas técnicas abiertas en [MEJORAS_FUTURAS.md](docs/MEJORAS_FUTURAS.md) y [LIMITACIONES.md](docs/LIMITACIONES.md), sin calendario artificial ni compromisos de entrega:
 
-- **Durabilidad ante cortes:** `os.fsync` en archivos y directorios padre más pruebas con inyección de fallos (`SIGKILL`, `ENOSPC`).
-- **Endurecimiento POSIX:** aperturas con `O_NOFOLLOW` / `dir_fd` contra TOCTOU y cota de lectura en `Registro.evidence()`.
+- **Durabilidad y endurecimiento POSIX:** `os.fsync`, `O_NOFOLLOW`, `O_NONBLOCK`, `fstat` y cotas de lectura ya están en la beta; quedan pendientes `dir_fd` completo y pruebas ante corte eléctrico o disco lleno real.
 - **Operación continua:** `limpiar-vistas` ya ofrece retención segura de generaciones `vistas/revision-*`; quedan pruebas de contención con más de 2 escritores y distintos filesystems.
 - **Resolución humana trazable:** futura operación append-only para cerrar conflictos registrados conservando el historial.
-- **Empaquetado opcional:** `pyproject.toml` (PEP 440) manteniendo el flujo offline `.pyz` y detección temprana de plataformas no compatibles.
+- **Empaquetado y migración:** `pyproject.toml` (PEP 440) manteniendo el flujo offline `.pyz`, migración explícita de esquema y CI automático en Python 3.10–3.14.
 
 ---
 

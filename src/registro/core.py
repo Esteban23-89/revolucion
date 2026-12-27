@@ -22,6 +22,35 @@ HASH = re.compile(r"[0-9a-f]{64}")
 OPERATIONS = {"pruebas", "dependencia", "cierre", "bloqueo"}
 FIELDS = {"esquema", "id", "expediente", "intento", "base", "autor", "operacion", "campos", "evidencia"}
 
+REQUIRED_OS_ATTRIBUTES = (
+    ("link", "os.link (enlaces duros)"),
+    ("symlink", "os.symlink (enlaces simbólicos)"),
+    ("O_NOFOLLOW", "os.O_NOFOLLOW (apertura sin seguir symlinks)"),
+    ("O_NONBLOCK", "os.O_NONBLOCK (apertura no bloqueante)"),
+)
+
+
+class PlatformSupportError(ValueError):
+    """La plataforma o la biblioteca estándar carecen de primitivas POSIX requeridas."""
+
+
+def check_platform_support():
+    """Verifica de forma temprana los requisitos POSIX mínimos de la CLI."""
+    missing = []
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        missing.append("módulo fcntl (bloqueo con fcntl.flock)")
+    for attribute, description in REQUIRED_OS_ATTRIBUTES:
+        if not hasattr(os, attribute):
+            missing.append(description)
+    if missing:
+        raise PlatformSupportError(
+            "plataforma o sistema de archivos no compatible: faltan "
+            + ", ".join(missing)
+            + ". Se requiere un entorno POSIX local (Linux) con estas primitivas."
+        )
+
 
 def encode(event):
     return json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

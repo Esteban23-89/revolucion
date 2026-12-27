@@ -1,4 +1,4 @@
-# Contrato técnico y de CLI (`0.1.0-beta.5`)
+# Contrato técnico y de CLI (`0.1.0-beta.6`)
 
 Este documento describe el comportamiento real implementado en `src/registro/core.py` y `src/registro/cli.py`. Durante la etapa beta, el contrato puede evolucionar entre versiones; no implica garantía de compatibilidad hacia atrás.
 
@@ -76,7 +76,7 @@ registro [--version] <root> <subcomando> [argumentos]
 
 | Subcomando | Entrada / Opciones | Salida `stdout` (JSON) | Códigos de salida |
 | --- | --- | --- | --- |
-| `--version` | Sin `<root>` | `registro 0.1.0-beta.5` (texto) | `0` |
+| `--version` | Sin `<root>` | `registro 0.1.0-beta.6` (texto) | `0` |
 | `init <case>` | `<root>` no debe existir | `{"expediente": ..., "revision": 0}` | `0`, `2` |
 | `evidencia <file>` | Archivo regular UTF-8, `1..65536` B, no symlink | `{"ruta": "ev-....md", "sha256": "..."}` | `0`, `2` |
 | `proponer` | Evento JSON v1 por `stdin`, `<= 4096` B | `{"revision": <n>}` | `0`, `2` |
@@ -84,5 +84,7 @@ registro [--version] <root> <subcomando> [argumentos]
 | `auditar [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "expediente", "incidencias", "revision"}` | `0`, `1`, `2` |
 | `publicar [--desde N]` | `0 <= N <= revision` | Como `auditar`, añadiendo `"vistas": "<ruta>"` si `incidencias` está vacía | `0`, `1`, `2` |
 | `limpiar-vistas [--mantener N]` | `N >= 1` (por defecto `2`) | `{"conservadas": [...], "eliminadas": [...]}` con nombres de generación | `0`, `2` |
+
+Antes de ejecutar cualquier subcomando, la CLI llama a `check_platform_support()` y exige la presencia de `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`. Si falta alguno, responde con `{"error": "<diagnóstico>"}` en `stderr` y código de salida `2`. Esta comprobación es de plataforma y biblioteca estándar; los fallos de capacidades del sistema de archivos (p. ej. `os.link` sin soporte) se informan al ejecutar la operación correspondiente.
 
 En errores manejados de código `2`, la CLI escribe `{"error": "<mensaje>"}` en `stderr`. Errores de sintaxis de argumentos gestionados por `argparse` escriben el mensaje de uso en `stderr` y también salen con código `2`.

@@ -1,4 +1,4 @@
-# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.5`)
+# Limitaciones conocidas y pruebas pendientes (`0.1.0-beta.6`)
 
 Este documento detalla explícitamente qué depende de Linux y del sistema de archivos, qué garantías **no** están acreditadas en esta beta y qué pruebas previas aún faltan antes de considerar una versión estable.
 
@@ -14,6 +14,7 @@ El diseño actual requiere un **único equipo Linux** con un **sistema de archiv
 
 ## 2. Portabilidad no acreditada
 
+- **Detección temprana (`check_platform_support()`):** la CLI comprueba al arrancar que existan `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`, y falla con un diagnóstico claro y código `2` si falta alguno. Esta comprobación no sondea las capacidades efectivas de un sistema de archivos concreto (soporte real de hardlinks, symlinks, `flock` o `rename(2)`), que solo se manifiestan al ejecutar la operación afectada.
 - **Windows:** no soportado (falta `fcntl`, difiere la semántica de enlaces simbólicos y reemplazo de directorios/enlaces).
 - **macOS / BSD:** no probado ni acreditado. Aunque comparten llamadas POSIX similares, no se han ejecutado pruebas en esas plataformas.
 - **Versiones de Python:** orientado a Python 3.10+ en Linux; versiones anteriores no están acreditadas.
