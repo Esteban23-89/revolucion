@@ -594,7 +594,7 @@ class TestRegistroCore(unittest.TestCase):
                 with self.assertRaises(OSError):
                     rebuild(reg, "exp-001", views_dir, after=0)
             self.assertFalse(views_dir.exists())
-            self.assertEqual(cli.audit_views(reg, "exp-001", []), [])
+            self.assertEqual(cli.audit_views(reg, "exp-001", []), ("sin_publicar", []))
 
     def test_evidence_unlinks_if_dir_fsync_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-ev-dirfail-") as tmpdir:
@@ -611,6 +611,52 @@ class TestRegistroCore(unittest.TestCase):
             ref = cli.evidence(reg, src)
             self.assertTrue((root / "evidencia" / ref["ruta"]).is_file())
 
+
+    def test_connections_use_synchronous_full(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-sync-") as tmpdir:
+            reg = Registro(Path(tmpdir))
+            reg.initialize()
+            with closing(reg.connect()) as db:
+                self.assertEqual(db.execute("PRAGMA synchronous").fetchone(), (2,))
+
+    def test_cli_reads_history_views_and_shared_evidence_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-single-read-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            reg = Registro(root)
+            ref = write_evidence(root, "ev-01.md", "contenido")
+            for number in (1, 2):
+                reg.append(make_event(f"ev-{number}", ruta=ref["ruta"], sha=ref["sha256"]))
+            parser = cli.build_parser()
+            # publicar relee una vez dentro de la transacción de escritura.
+            for action, reads in (("publicar", 2), ("leer", 1), ("auditar", 1)):
+                with (
+                    mock.patch.object(Registro, "read", autospec=True, side_effect=Registro.read) as read,
+                    mock.patch.object(Registro, "evidence", autospec=True, side_effect=Registro.evidence) as ev,
+                    mock.patch("registro.cli.read_view", side_effect=cli.read_view) as view,
+                ):
+                    _, code = cli.execute(reg, "exp-001", parser.parse_args([str(root), action]))
+                self.assertEqual(code, 0, action)
+                self.assertEqual(read.call_count, reads, action)
+                self.assertEqual(ev.call_count, 1, action)
+                self.assertEqual(view.call_count, 4 if action == "auditar" else 0, action)
+
+    def test_proponer_consumes_stdin_before_locking(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-stdin-") as tmpdir:
+            root = Path(tmpdir) / "registro"
+            cli.initialize(root, "exp-001")
+            ref = write_evidence(root, "ev-01.md", "contenido")
+            payload = encode(make_event("ev-1", ruta=ref["ruta"], sha=ref["sha256"])).encode()
+
+            def read_while_unlocked(limit: int) -> bytes:
+                with (root / "registro.json").open("rb") as other:
+                    cli.fcntl.flock(other, cli.fcntl.LOCK_EX | cli.fcntl.LOCK_NB)
+                return payload
+
+            stdin = types.SimpleNamespace(buffer=types.SimpleNamespace(read=read_while_unlocked))
+            args = cli.build_parser().parse_args([str(root), "proponer"])
+            with mock.patch("registro.cli.sys.stdin", stdin):
+                self.assertEqual(cli.run(args), ({"revision": 1}, 0))
 
     def test_check_platform_support_passes_on_linux(self) -> None:
         self.assertIsNone(core.check_platform_support())

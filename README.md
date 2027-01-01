@@ -1,6 +1,6 @@
 # Revolución (R.T.A.E.A.)
 
-**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.6`
+**R**egistro local de **T**areas, **A**cuerdos y **E**videncias entre **A**gentes — versión `0.1.0-beta.7`
 
 Cuando varios agentes o personas trabajan a la vez sobre un mismo proyecto en tu equipo —uno programa, otro prueba y otro revisa—, todos necesitan dejar constancia de qué hicieron, con qué pruebas y si un cambio ya puede cerrarse.
 
@@ -8,7 +8,7 @@ El problema es que, cuando coordinan editando los mismos archivos de texto, el �
 
 **Revolución (R.T.A.E.A.)** resuelve esto guardando cada propuesta en un historial de solo anexado en SQLite, sellando cada evidencia con su huella SHA-256, conservando los conflictos visibles para que decida una persona y generando resúmenes Markdown reproducibles.
 
-> **Estado:** beta `0.1.0-beta.6`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
+> **Estado:** beta `0.1.0-beta.7`. No se garantiza estabilidad de esquema ni compatibilidad hacia atrás. Pensado para un único equipo Linux con sistema de archivos POSIX local.
 >
 > **Nomenclatura:** el proyecto se llama **Revolución (R.T.A.E.A.)** y su módulo/CLI se invoca como `registro` (`python3 -B -m registro` o `registro.pyz`).
 >
@@ -37,7 +37,7 @@ Solo Linux y Python 3.10+ (no hay que instalar paquetes externos ni crear servid
 
 ---
 
-## ✨ Qué hace hoy la beta `0.1.0-beta.6`
+## ✨ Qué hace hoy la beta `0.1.0-beta.7`
 
 En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flujo local acotado y verificable sin dependencias externas:
 
@@ -52,7 +52,7 @@ En el código actual de `registro.core` y `registro.cli`, esta beta cubre un flu
 | Incluido hoy | Fuera de alcance en esta beta |
 | --- | --- |
 | Registro local en SQLite por expediente (`0700`) | Red, sincronización remota o multi-máquina |
-| Bloqueo cooperativo local por `fcntl.flock` (probado hasta 2 escritores) | Soporte acreditado en Windows o macOS |
+| Bloqueo cooperativo local por `fcntl.flock`, compartido en lecturas (probado hasta 2 escritores) | Soporte acreditado en Windows o macOS |
 | Auditoría de hashes en SQLite, evidencias y vistas (`os.fsync` en `evidencia` y `publicar`) | Durabilidad `fsync` en `init` o pruebas de fallo de disco hardware |
 | Detección visible de conflictos para decisión humana | Auto-resolución de conflictos o cifrado/firmas |
 
@@ -141,7 +141,9 @@ Sintaxis general: `registro [--version] <root> <subcomando> [opciones]` (las res
 | `leer [--desde N]` | Revisión base `N >= 0` | Devuelve novedades desde `N`, conflictos e incidencias |
 | `publicar [--desde N]` | Revisión base `N >= 0` | Rota atómicamente `vistas/actual/` o conserva la vista previa si hay corrupción |
 | `limpiar-vistas [--mantener N]` | Generaciones recientes a conservar (`N >= 1`, por defecto `2`) | Elimina generaciones antiguas `vistas/revision-*` y devuelve `{"conservadas": [...], "eliminadas": [...]}` |
-| `auditar [--desde N]` | Revisión base `N >= 0` | Verifica SQLite, huellas de evidencias y vistas publicadas |
+| `auditar [--desde N]` | Revisión base `N >= 0` | Verifica SQLite, huellas de evidencias y vistas publicadas; informa `estado_vistas` |
+
+Todos los subcomandos salvo `init` admiten `--espera SEGUNDOS` (después del subcomando) para limitar la espera del bloqueo; sin la opción se espera sin límite. `leer` y `auditar` comparten el bloqueo entre sí.
 
 `limpiar-vistas` nunca elimina el destino de `vistas/actual` ni las últimas `N` generaciones, ignora enlaces simbólicos y archivos ajenos, y rechaza `--mantener` menor que `1` (`rc=2`). Si `vistas/` aún no existe, responde con listas vacías sin crear nada.
 
@@ -154,8 +156,9 @@ Reglas mínimas del evento v1 para `proponer`:
 | Código | Significado |
 | --- | --- |
 | `0` | Operación completada sin incidencias de integridad (puede haber conflictos pendientes de revisión humana). |
-| `1` | Integridad comprometida en `leer`, `publicar` o `auditar` (y vistas desactualizadas/alteradas en `auditar`). |
-| `2` | Error de argumentos, esquema, entrada inválida, plataforma POSIX no compatible, mutación bajo ID repetido, symlink prohibido o error de E/S/SQLite. |
+| `1` | Integridad comprometida en `leer`, `publicar` o `auditar` (incluidas las vistas alteradas en `auditar`). |
+| `2` | Error de argumentos, esquema, entrada inválida, plataforma POSIX no compatible, mutación bajo ID repetido, symlink prohibido, bloqueo no obtenido a tiempo o error de E/S/SQLite. |
+| `3` | Solo en `auditar`: las vistas están desactualizadas y no hay ningún otro hallazgo. Se resuelve con `publicar`. |
 
 ---
 

@@ -126,7 +126,13 @@ class Registro:
         self.path = self.root / "registro.sqlite3"
 
     def connect(self):
-        return sqlite3.connect(self.path, timeout=3)
+        db = sqlite3.connect(self.path, timeout=3)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+        except BaseException:
+            db.close()
+            raise
+        return db
 
     def initialize(self):
         with closing(self.connect()) as db, db:
@@ -270,8 +276,9 @@ class Registro:
         conserved = [name for _, name in generations if name in protected]
         return {"eliminadas": removed, "conservadas": conserved}
 
-    def audit(self, case, views=None, after=0):
-        events, corruption, _ = self.read(case)
+    def audit(self, case, views=None, after=0, snapshot=None):
+        """`snapshot` reutiliza un resultado previo de `read` para no releer el historial."""
+        events, corruption, _ = self.read(case) if snapshot is None else snapshot
         issues = []
         if corruption:
             issues.append(corruption)
@@ -287,7 +294,10 @@ class Registro:
                 issues.append(f"falta trigger de inmutabilidad: {trigger}")
         if not (self.root / f"{case}.md").is_file():
             issues.append(f"tarjeta ausente: {case}")
-        for _, event, _ in events:
+        # Varios eventos pueden compartir evidencia: cada referencia se lee una vez.
+        references = {(event["evidencia"]["ruta"], event["evidencia"]["sha256"]): event
+                      for _, event, _ in events}
+        for event in references.values():
             try:
                 self.evidence(event)
             except ValueError as error:

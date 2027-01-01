@@ -2,6 +2,15 @@
 
 Este archivo registra únicamente cambios reales presentes en este repositorio. No incluye historial previo ni compromisos de versiones futuras.
 
+## [0.1.0-beta.7] - 2026-12-31
+
+- `proponer` lee y valida `stdin` antes de tomar el bloqueo: un emisor lento o una entrada inválida ya no retienen al resto de comandos (#5).
+- Nueva opción `--espera SEGUNDOS` en los subcomandos que bloquean. Sin ella se espera sin límite, como antes; al agotarse responde con código `2`.
+- `leer` y `auditar` usan bloqueo compartido (`LOCK_SH`) y pueden ejecutarse a la vez; las escrituras siguen siendo exclusivas.
+- `auditar` añade `estado_vistas` (`sin_publicar`, `al_dia`, `desactualizadas`, `alteradas`) (#7).
+  - **Cambio incompatible:** si el único hallazgo son vistas desactualizadas, `auditar` devuelve `3` en lugar de `1`. El mensaje `vista desactualizada o alterada: <vista>` pasa a `vista desactualizada: <vista> (...)` o `vista alterada: <vista>`.
+- Las conexiones SQLite fijan `PRAGMA synchronous=FULL`. `leer` y `auditar` leen el historial una sola vez, y cada evidencia compartida y cada vista se leen una sola vez por auditoría (parte de #8).
+
 ## [0.1.0-beta.6] - 2026-12-22
 
 - `check_platform_support()` en `registro.core` detecta de forma temprana la ausencia de `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` u `os.O_NONBLOCK` y lanza `PlatformSupportError` con un diagnóstico claro.
