@@ -1,4 +1,4 @@
-# Contrato técnico y de CLI (`0.1.0-beta.6`)
+# Contrato técnico y de CLI (`0.1.0-beta.7`)
 
 Este documento describe el comportamiento real implementado en `src/registro/core.py` y `src/registro/cli.py`. Durante la etapa beta, el contrato puede evolucionar entre versiones; no implica garantía de compatibilidad hacia atrás.
 
@@ -76,14 +76,32 @@ registro [--version] <root> <subcomando> [argumentos]
 
 | Subcomando | Entrada / Opciones | Salida `stdout` (JSON) | Códigos de salida |
 | --- | --- | --- | --- |
-| `--version` | Sin `<root>` | `registro 0.1.0-beta.6` (texto) | `0` |
+| `--version` | Sin `<root>` | `registro 0.1.0-beta.7` (texto) | `0` |
 | `init <case>` | `<root>` no debe existir | `{"expediente": ..., "revision": 0}` | `0`, `2` |
 | `evidencia <file>` | Archivo regular UTF-8, `1..65536` B, no symlink | `{"ruta": "ev-....md", "sha256": "..."}` | `0`, `2` |
 | `proponer` | Evento JSON v1 por `stdin`, `<= 4096` B | `{"revision": <n>}` | `0`, `2` |
 | `leer [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "eventos", "expediente", "incidencias", "revision"}` | `0`, `1`, `2` |
-| `auditar [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "expediente", "incidencias", "revision"}` | `0`, `1`, `2` |
-| `publicar [--desde N]` | `0 <= N <= revision` | Como `auditar`, añadiendo `"vistas": "<ruta>"` si `incidencias` está vacía | `0`, `1`, `2` |
+| `auditar [--desde N]` | `0 <= N <= revision` | `{"aceptacion", "conflictos", "estado_vistas", "expediente", "incidencias", "revision"}` | `0`, `1`, `2`, `3` |
+| `publicar [--desde N]` | `0 <= N <= revision` | Como `auditar` sin `estado_vistas`, añadiendo `"vistas": "<ruta>"` si `incidencias` está vacía | `0`, `1`, `2` |
 | `limpiar-vistas [--mantener N]` | `N >= 1` (por defecto `2`) | `{"conservadas": [...], "eliminadas": [...]}` con nombres de generación | `0`, `2` |
+
+### Bloqueo y `--espera`
+
+- `proponer` lee y valida `stdin` (tamaño, JSON, esquema v1 y expediente) antes de tomar el bloqueo.
+- `leer` y `auditar` toman `flock` compartido (`LOCK_SH`); `evidencia`, `proponer`, `publicar` y `limpiar-vistas`, exclusivo (`LOCK_EX`).
+- Esos subcomandos admiten `--espera SEGUNDOS` (número finito `>= 0`; `0` intenta una sola vez). Sin la opción se espera sin límite. Al agotarse: `registro ocupado: ...` y código `2`.
+- `--espera` solo limita el `flock` de la CLI. El `timeout` de SQLite sigue en 3 s. Las conexiones usan `PRAGMA synchronous=FULL`.
+
+### Estado de las vistas en `auditar`
+
+| `estado_vistas` | Significado | Código |
+| --- | --- | --- |
+| `sin_publicar` | No existe `vistas/`. | `0` |
+| `al_dia` | Las 4 vistas coinciden con el historial actual. | `0` |
+| `desactualizadas` | Las 4 vistas coinciden byte a byte con una misma revisión anterior. Se resuelve con `publicar`. | `3` |
+| `alteradas` | Contenido modificado, generaciones mezcladas, vista ausente, puntero o estructura inválidos, o revisión posterior al historial válido. | `1` |
+
+Cualquier otro hallazgo (SQLite, tarjeta o evidencia) hace que el código sea `1`, sea cual sea `estado_vistas`. Un puntero `vistas/actual` redirigido a una generación antigua íntegra se informa como `desactualizadas`.
 
 Antes de ejecutar cualquier subcomando, la CLI llama a `check_platform_support()` y exige la presencia de `fcntl`, `os.link`, `os.symlink`, `os.O_NOFOLLOW` y `os.O_NONBLOCK`. Si falta alguno, responde con `{"error": "<diagnóstico>"}` en `stderr` y código de salida `2`. Esta comprobación es de plataforma y biblioteca estándar; los fallos de capacidades del sistema de archivos (p. ej. `os.link` sin soporte) se informan al ejecutar la operación correspondiente.
 

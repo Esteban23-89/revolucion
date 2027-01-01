@@ -7,6 +7,7 @@ Diseñadas para ejecutarse offline dentro de presupuestos acotados (tmpfs 16 MiB
 from __future__ import annotations
 
 import concurrent.futures
+import fcntl
 import hashlib
 import json
 import os
@@ -131,7 +132,94 @@ class TestRegistroCLI(unittest.TestCase):
     def test_version_flag(self) -> None:
         rc, _, _, stdout, _ = run_cli(None, ["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.1.0-beta.6", stdout)
+        self.assertIn("0.1.0-beta.7", stdout)
+
+    def _prepare(self, tmpdir: str) -> tuple[Path, dict[str, str]]:
+        root = Path(tmpdir) / "registro"
+        self.assertEqual(run_cli(root, ["init", "exp-001"])[0], 0)
+        source = Path(tmpdir) / "ev.txt"
+        source.write_text("evidencia", encoding="utf-8")
+        rc, reference, _, _, _ = run_cli(root, ["evidencia", str(source)])
+        self.assertEqual(rc, 0)
+        assert reference is not None
+        return root, {"ruta": str(reference["ruta"]), "sha256": str(reference["sha256"])}
+
+    def test_lock_modes_and_bounded_wait(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-lock-") as tmpdir:
+            root, ev = self._prepare(tmpdir)
+            event = build_proposal("ev-1", 0, "autor-a", "pruebas", "nota", ev)
+            with (root / "registro.json").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                for command in ("leer", "auditar"):
+                    self.assertEqual(run_cli(root, [command, "--espera", "0"])[0], 0, command)
+                for command in ("proponer", "publicar", "limpiar-vistas"):
+                    rc, _, error, _, _ = run_cli(root, [command, "--espera", "0.1"], stdin_obj=event)
+                    self.assertEqual(rc, 2, command)
+                    assert error is not None
+                    self.assertIn("registro ocupado", str(error["error"]))
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                for command in ("leer", "auditar"):
+                    self.assertEqual(run_cli(root, [command, "--espera", "0"])[0], 2, command)
+                # La entrada inválida se rechaza sin esperar al bloqueo ocupado.
+                for raw in ("no es json", "{}", json.dumps({**event, "operacion": "aprobar"})):
+                    rc, _, error, _, _ = run_cli(root, ["proponer"], stdin_raw=raw)
+                    self.assertEqual(rc, 2, raw)
+                    assert error is not None
+                    self.assertNotIn("registro ocupado", str(error["error"]))
+
+            self.assertEqual(run_cli(root, ["proponer", "--espera", "0"], stdin_obj=event)[0], 0)
+            for bad in ("-1", "nan", "inf", "x"):
+                self.assertEqual(run_cli(root, ["leer", "--espera", bad])[0], 2, bad)
+
+    def test_audit_distinguishes_outdated_from_altered_views(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="reg-views-state-") as tmpdir:
+            root, ev = self._prepare(tmpdir)
+
+            def audit() -> tuple[int, str, list[str]]:
+                rc, result, _, _, _ = run_cli(root, ["auditar"])
+                assert result is not None
+                return rc, str(result["estado_vistas"]), list(result["incidencias"])
+
+            def propose(number: int) -> None:
+                event = build_proposal(f"e{number}", number - 1, "a", "pruebas", "nota", ev)
+                self.assertEqual(run_cli(root, ["proponer"], stdin_obj=event)[0], 0)
+
+            def view(name: str) -> Path:
+                return (root / "vistas" / "actual").resolve() / f"{name}.md"
+
+            self.assertEqual(audit(), (0, "sin_publicar", []))
+            # Generación vacía: "sin registros" es más largo que el ID posterior.
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            empty_estado = view("estado").read_bytes()
+            propose(1)
+            self.assertEqual(audit()[:2], (3, "desactualizadas"))
+            self.assertEqual(run_cli(root, ["publicar", "--desde", "1"])[0], 0)
+            self.assertEqual(audit(), (0, "al_dia", []))
+            propose(2)
+            rc, state, issues = audit()
+            self.assertEqual((rc, state, len(issues)), (3, "desactualizadas", 4))
+            self.assertTrue(all(i.startswith("vista desactualizada: ") for i in issues))
+
+            # Atrasada y además manipulada: prevalece "alteradas".
+            view("estado").write_bytes(view("estado").read_bytes() + b"manipulado\n")
+            self.assertEqual(audit(), (1, "alteradas", ["vista alterada: estado"]))
+            view("estado").unlink()
+            self.assertEqual(audit()[:2], (1, "alteradas"))
+
+            # Una sola vista de otra generación también es alteración.
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            view("estado").write_bytes(empty_estado)
+            self.assertEqual(audit(), (1, "alteradas", ["vista alterada: estado"]))
+
+            view("novedades").write_text("# exp-001 · historial · revisión 99\n", encoding="utf-8")
+            self.assertEqual(audit()[:2], (1, "alteradas"))
+
+            # Vistas atrasadas junto a evidencia dañada no rebajan el código 1.
+            self.assertEqual(run_cli(root, ["publicar"])[0], 0)
+            propose(3)
+            (root / "evidencia" / ev["ruta"]).write_text("corrupta", encoding="utf-8")
+            self.assertEqual(audit()[:2], (1, "desactualizadas"))
 
     def test_audit_reports_fifo_views_without_holding_lock(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reg-fifo-views-") as tmpdir:
@@ -443,7 +531,7 @@ class TestRegistroCLI(unittest.TestCase):
             )
             self.assertEqual(run_cli(root, ["proponer"], stdin_obj=ev2)[0], 0)
             # Vista ahora desactualizada respecto a revisión 2
-            self.assertEqual(run_cli(root, ["auditar"])[0], 1)
+            self.assertEqual(run_cli(root, ["auditar"])[0], 3)
             self.assertEqual(run_cli(root, ["publicar"])[0], 0)
             self.assertEqual(run_cli(root, ["auditar"])[0], 0)
 
@@ -475,7 +563,7 @@ class TestRegistroCLI(unittest.TestCase):
             pyz_cmd = [sys.executable, "-B", str(pyz_path)]
             rc_v, _, _, out_v, _ = run_cli(None, ["--version"], cmd_prefix=pyz_cmd)
             self.assertEqual(rc_v, 0)
-            self.assertIn("0.1.0-beta.6", out_v)
+            self.assertIn("0.1.0-beta.7", out_v)
 
             root = base / "reg-pyz"
             ev_in = base / "ev.txt"
@@ -652,7 +740,7 @@ class TestRegistroCLI(unittest.TestCase):
 
             # auditar detecta correctamente que la vista está desactualizada respecto a rev 2
             rc_aud_3, out_aud_3, _, _, _ = run_cli(root, ["auditar"])
-            self.assertEqual(rc_aud_3, 1)
+            self.assertEqual(rc_aud_3, 3)
             assert out_aud_3 is not None
             self.assertEqual(out_aud_3["revision"], 2)
             self.assertTrue(any("vista desactualizada" in str(i) for i in out_aud_3["incidencias"]))
